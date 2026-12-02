@@ -1,0 +1,755 @@
+import React, { useEffect, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Coins,
+  Crown,
+  FileSpreadsheet,
+  Flame,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trophy,
+} from "lucide-react";
+import { api } from "../api/client";
+import { ChampionBadgesRow, LegendAvatar, OvrBadge, Panel, PlayerNameTag } from "../components/UiKit";
+import type { MetaData, Player, UserDuoStatus } from "../types";
+
+type RankingTab = "1v1" | "2v2" | "pr" | "earnings";
+
+export function RankingsPage({
+  careerId,
+  meta,
+  onOpenProfile,
+  onNotify,
+  onDatabaseUpdated,
+}: {
+  careerId: number;
+  meta: MetaData;
+  onOpenProfile?: (playerId: number) => void;
+  onNotify: (msg: string, kind?: "ok" | "err") => void;
+  onDatabaseUpdated: () => Promise<void>;
+}) {
+  const [tab, setTab] = useState<RankingTab>("1v1");
+  const [region, setRegion] = useState("ALL");
+  const [tier, setTier] = useState("ALL");
+  const [search, setSearch] = useState("");
+  const [sortBy, setSortBy] = useState("elo_1v1");
+  const [sortBy2v2, setSortBy2v2] = useState("elo_2v2");
+  const [retiredOnly, setRetiredOnly] = useState(false);
+  const [page, setPage] = useState(1);
+
+  const [players, setPlayers] = useState<Player[]>([]);
+  const [duos, setDuos] = useState<any[]>([]);
+  const [userDuoStatus, setUserDuoStatus] = useState<UserDuoStatus | null>(null);
+  const [total1v1, setTotal1v1] = useState(0);
+  const [totalPages1v1, setTotalPages1v1] = useState(1);
+  const [total2v2, setTotal2v2] = useState(0);
+  const [totalPages2v2, setTotalPages2v2] = useState(1);
+
+  const [importing, setImporting] = useState(false);
+  const [syncingApi, setSyncingApi] = useState(false);
+
+  const effectiveSort1v1 = tab === "pr" ? "pr_score_1v1" : tab === "earnings" ? "earnings" : sortBy;
+
+  async function load(targetPage = page) {
+    try {
+      const res = await api.getRankings(careerId, {
+        region: region === "ALL" ? undefined : region,
+        tier: tier === "ALL" ? undefined : tier,
+        search,
+        retired_only: retiredOnly,
+        sort_by: effectiveSort1v1,
+        sort_by_2v2: sortBy2v2,
+        page: targetPage,
+        page_size: 50,
+      });
+      setPlayers(res.players_1v1);
+      setDuos(res.duos_2v2);
+      setUserDuoStatus(res.user_duo_status);
+      setTotal1v1(res.total_1v1);
+      setTotalPages1v1(res.total_pages_1v1);
+      setTotal2v2(res.total_2v2);
+      setTotalPages2v2(res.total_pages_2v2);
+    } catch (err: any) {
+      onNotify(err.message, "err");
+    }
+  }
+
+  useEffect(() => {
+    setPage(1);
+    load(1);
+  }, [careerId, tab, region, tier, search, sortBy, sortBy2v2, retiredOnly]);
+
+  useEffect(() => {
+    load(page);
+  }, [page]);
+
+  async function handleImportExcel(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    try {
+      const res = await api.importExcel(careerId, file);
+      onNotify(
+        `Planilha importada! ${res.imported} novos, ${res.updated} atualizados e ${res.orgs_created} org(s) criada(s).`
+      );
+      await load(1);
+      await onDatabaseUpdated();
+    } catch (err: any) {
+      onNotify(err.message, "err");
+    } finally {
+      setImporting(false);
+      e.target.value = "";
+    }
+  }
+
+  async function handleSyncOfficialApi() {
+    setSyncingApi(true);
+    try {
+      const res = await api.syncOfficialDatabase();
+      onNotify(res.message || "Sincronização com a API oficial iniciada em segundo plano!");
+    } catch (err: any) {
+      onNotify(err.message, "err");
+    } finally {
+      setSyncingApi(false);
+    }
+  }
+
+  const activeTotalPages = tab === "2v2" ? totalPages2v2 : totalPages1v1;
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl text-[#ffd700] uppercase brawl-shadow-sm flex items-center gap-2">
+            <Trophy className="w-6 h-6" /> Rankings Oficiais ({total1v1.toLocaleString("pt-BR")} Players • {total2v2.toLocaleString("pt-BR")} Duplas)
+          </h1>
+          <p className="text-xs text-[#9cb5cc]">
+            Mundo Vivo com evolução semanal de ELO, OVR e contratações •{" "}
+            <span className="text-[#ffd700]">Power Ranking (PR)</span> oficial define os Seeds nos Campeonatos • Ranking de{" "}
+            <span className="text-[#3dd68c]">Earnings (USD)</span>.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={handleSyncOfficialApi}
+            disabled={syncingApi}
+            className="brawl-btn-blue px-3.5 py-2 text-xs uppercase inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${syncingApi ? "animate-spin" : ""}`} /> Atualizar via API Oficial
+          </button>
+
+          <label className="brawl-btn-slate px-3.5 py-2 text-xs uppercase inline-flex items-center gap-1.5 cursor-pointer">
+            <FileSpreadsheet className="w-4 h-4 text-[#3dd68c]" />
+            {importing ? "Importando..." : "Importar Excel (.xlsx)"}
+            <input type="file" accept=".xlsx,.xlsm,.csv" className="hidden" onChange={handleImportExcel} />
+          </label>
+        </div>
+      </div>
+
+      {/* Contextual Info Banner for PR / Earnings / 2v2 MD10 */}
+      {tab === "pr" && (
+        <div className="rounded-xl border-2 border-[#38b6ff] bg-gradient-to-r from-[#122b40] to-[#1a2840] p-3.5 flex items-center gap-3 text-xs text-[#d6ecff]">
+          <Flame className="w-5 h-5 text-[#ffd700] shrink-0" />
+          <div>
+            <strong className="text-[#ffd700] uppercase">Power Ranking (PR) Oficial — Seeding de Campeonatos:</strong>{" "}
+            Calculado dinamicamente a partir dos seus resultados recentes em Camps (com decaimento temporal), títulos, consistência competitiva e Ladder ao vivo. O PR define os <strong>Seeds #1 → #1024</strong> em todos os torneios!
+          </div>
+        </div>
+      )}
+
+      {tab === "earnings" && (
+        <div className="rounded-xl border-2 border-[#2fa36b] bg-gradient-to-r from-[#102e23] to-[#132634] p-3.5 flex items-center gap-3 text-xs text-[#d1fae5]">
+          <Coins className="w-5 h-5 text-[#ffd700] shrink-0" />
+          <div>
+            <strong className="text-[#ffd700] uppercase">Ranking Mundial de Earnings (Premiações Acumuladas):</strong>{" "}
+            Acompanhe os maiores campeões financeiros da história do circuito — atualizado automaticamente após cada Brawltalha, ORG Cup, Seasonal, LAN e BCX em todas as 9 regiões!
+          </div>
+        </div>
+      )}
+
+      {tab === "2v2" && userDuoStatus && (
+        <div
+          className={`rounded-xl border-2 p-4 flex flex-wrap items-center justify-between gap-4 ${
+            userDuoStatus.md10_completed
+              ? "border-[#38b6ff] bg-[#132b40]"
+              : "border-[#e0a518] bg-[#2a2310]"
+          }`}
+        >
+          <div className="flex items-center gap-3.5">
+            <img
+              src={userDuoStatus.rank_info.icon_url}
+              alt={userDuoStatus.rank_info.tier_pt}
+              className="w-11 h-11 object-contain"
+            />
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-sm text-white uppercase brawl-shadow-sm">{userDuoStatus.team_name}</span>
+                {userDuoStatus.md10_completed ? (
+                  <span className="rounded bg-[#38b6ff] text-[#0c1622] px-2 py-0.5 text-[10px] uppercase font-num">
+                    RANK #{userDuoStatus.rank_2v2}
+                  </span>
+                ) : (
+                  <span className="rounded bg-[#ffd700] text-[#0c1622] px-2 py-0.5 text-[10px] uppercase font-num">
+                    MD10: {userDuoStatus.md10_games}/10
+                  </span>
+                )}
+              </div>
+              <div className="text-xs text-[#c7d9ea] mt-0.5">
+                {userDuoStatus.md10_completed ? (
+                  <>
+                    ELO 2v2: <strong className="text-[#ffd700] font-num">{userDuoStatus.elo_2v2}</strong> (Peak{" "}
+                    <span className="font-num">{userDuoStatus.peak_elo_2v2}</span>) • {userDuoStatus.wins}V -{" "}
+                    {userDuoStatus.losses}D • Química {userDuoStatus.chemistry}/100
+                  </>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 text-[#f2df9f]">
+                    <ShieldCheck className="w-3.5 h-3.5 text-[#ffd700]" />
+                    Complete <strong>{10 - userDuoStatus.md10_games} partida(s)</strong> na fila Ranked 2v2 ou Camps 2v2 para revelar seu ELO Oficial neste ranking!
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {!userDuoStatus.md10_completed && (
+            <div className="w-44">
+              <div className="flex justify-between text-[10px] text-[#ffd700] font-num mb-1">
+                <span>CALIBRAGEM MD10</span>
+                <span>{userDuoStatus.md10_games}/10</span>
+              </div>
+              <div className="h-2.5 rounded-full bg-[#101e2b] border border-[#b0861c] overflow-hidden">
+                <div
+                  className="h-full bg-[#ffd700] transition-all"
+                  style={{ width: `${Math.min(100, (userDuoStatus.md10_games / 10) * 100)}%` }}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Corehalla-Style Filters Toolbar */}
+      <div className="brawl-panel p-4 flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] p-0.5 text-xs">
+          {(
+            [
+              { id: "1v1", label: `1v1 Ladder`, activeCls: "bg-[#38b6ff] text-[#0c1622]" },
+              { id: "2v2", label: `2v2 Duplas`, activeCls: "bg-[#ffd700] text-[#0c1622]" },
+              { id: "pr", label: "Power Ranking (PR)", activeCls: "bg-[#a855f7] text-white" },
+              { id: "earnings", label: "Earnings (USD)", activeCls: "bg-[#3dd68c] text-[#0c1622]" },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.id}
+              onClick={() => {
+                setTab(t.id);
+                setPage(1);
+              }}
+              className={`px-3 py-1.5 rounded uppercase cursor-pointer transition ${
+                tab === t.id ? t.activeCls : "text-[#9cb5cc] hover:text-white"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative flex-1 min-w-44">
+          <Search className="w-4 h-4 text-[#7c97b0] absolute left-3 top-2.5" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder={tab === "2v2" ? "Buscar dupla, jogador, lenda ou org..." : "Buscar jogador, lenda ou org..."}
+            className="w-full rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] pl-9 pr-3 py-2 text-xs text-white focus:border-[#38b6ff] focus:outline-none"
+          />
+        </div>
+
+        <select
+          value={region}
+          onChange={(e) => setRegion(e.target.value)}
+          className="rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
+        >
+          <option value="ALL">Todos Servidores (9)</option>
+          {meta.regions.map((r) => (
+            <option key={r} value={r}>
+              {r}
+            </option>
+          ))}
+        </select>
+
+        {tab !== "earnings" && (
+          <select
+            value={tier}
+            onChange={(e) => setTier(e.target.value)}
+            className="rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
+          >
+            <option value="ALL">Todos Elos</option>
+            <option value="Valhallan">Valhallan</option>
+            <option value="Diamond">Diamante (2000+)</option>
+            <option value="Platinum">Platina (1680-1999)</option>
+            <option value="Gold">Ouro (1390-1679)</option>
+            <option value="Silver">Prata (&lt;1390)</option>
+          </select>
+        )}
+
+        {tab === "1v1" && (
+          <select
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            className="rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
+          >
+            <option value="elo_1v1">Ordenar: ELO 1v1</option>
+            <option value="pr_score_1v1">Ordenar: Power Ranking (PR)</option>
+            <option value="overall">Ordenar: Overall</option>
+            <option value="earnings">Ordenar: Earnings (USD)</option>
+            <option value="circuit_points_1v1">Ordenar: Circuit Points</option>
+            <option value="potential">Ordenar: Potencial</option>
+          </select>
+        )}
+
+        {tab === "2v2" && (
+          <select
+            value={sortBy2v2}
+            onChange={(e) => setSortBy2v2(e.target.value)}
+            className="rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
+          >
+            <option value="elo_2v2">Ordenar: ELO 2v2</option>
+            <option value="pr_score">Ordenar: PR 2v2 (Seeds)</option>
+            <option value="peak_elo_2v2">Ordenar: Peak ELO 2v2</option>
+            <option value="circuit_points">Ordenar: Circuit Points</option>
+            <option value="chemistry">Ordenar: Química</option>
+            <option value="wins">Ordenar: Vitórias</option>
+          </select>
+        )}
+
+        {tab !== "2v2" && (
+          <button
+            onClick={() => setRetiredOnly((v) => !v)}
+            className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-2 text-xs uppercase cursor-pointer ${
+              retiredOnly
+                ? "border-[#ffd700] bg-[#3b2f0b] text-[#ffd700]"
+                : "border-[#2a4561] bg-[#0e1a26] text-[#b4c8db]"
+            }`}
+          >
+            <Crown className="w-3.5 h-3.5 text-[#ffd700]" /> The Originals
+          </button>
+        )}
+      </div>
+
+      {/* Prestige & Champion Badges Legend Bar */}
+      <div className="rounded-lg bg-[#101e2b] border border-[#243d55] px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#9cb5cc]">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="brawl-gold-name">Nome Dourado</span>
+          <span className="rounded bg-gradient-to-b from-[#ffe26a] to-[#cc8a00] text-[#141105] px-1 text-[9px] font-num font-bold">
+            LV.100
+          </span>
+          <span>= Lenda Nv. 100</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <ChampionBadgesRow badges={{ bcx_1v1: 1, bcx_2v2: 0, midseason_1v1: 0, midseason_2v2: 0 }} size="xs" />
+          <span>Campeão BCX 1v1</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <ChampionBadgesRow badges={{ bcx_1v1: 0, bcx_2v2: 1, midseason_1v1: 0, midseason_2v2: 0 }} size="xs" />
+          <span>Campeão BCX 2v2</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <ChampionBadgesRow badges={{ bcx_1v1: 0, bcx_2v2: 0, midseason_1v1: 1, midseason_2v2: 0 }} size="xs" />
+          <span>Midseason 1v1</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <ChampionBadgesRow badges={{ bcx_1v1: 0, bcx_2v2: 0, midseason_1v1: 0, midseason_2v2: 1 }} size="xs" />
+          <span>Midseason 2v2</span>
+        </span>
+      </div>
+
+      {/* Tables (ZERO "Bot Difficulty" column!) */}
+      <Panel className="p-0 overflow-hidden">
+        <div className="overflow-x-auto">
+          {tab === "2v2" ? (
+            <table className="w-full text-left text-xs corehalla-table">
+              <thead>
+                <tr>
+                  <th className="py-3 px-3">Rank</th>
+                  <th className="py-3 px-3">Elo</th>
+                  <th className="py-3 px-3">Dupla 2v2</th>
+                  <th className="py-3 px-3">Serv.</th>
+                  <th className="py-3 px-3">Lendas</th>
+                  <th className="py-3 px-3">OVR</th>
+                  <th className="py-3 px-3">Rating / Peak</th>
+                  <th className="py-3 px-3">V-D (WR)</th>
+                  <th className="py-3 px-3">Química</th>
+                  <th className="py-3 px-3">PR 2v2</th>
+                </tr>
+              </thead>
+              <tbody>
+                {duos.map((d) => (
+                  <tr key={d.id} className={d.involves_user ? "!bg-[#173d59] ring-1 ring-inset ring-[#ffd700]" : ""}>
+                    <td className="py-2.5 px-3 font-num text-[#8ba5bf]">#{d.rank}</td>
+                    <td className="py-2.5 px-3">
+                      {d.rank_info && (
+                        <img
+                          src={d.rank_info.icon_url}
+                          alt={d.rank_info.tier_pt}
+                          title={`${d.rank_info.tier_pt} ${d.rank_info.sub_roman}`}
+                          className="w-7 h-7 object-contain"
+                        />
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile?.(d.player1_id)}
+                          title="Abrir Perfil do Jogador"
+                          className="hover:underline cursor-pointer text-left"
+                        >
+                          <PlayerNameTag
+                            name={d.p1_tagged_name || d.p1_name}
+                            isGoldName={Boolean(d.p1_is_gold_name)}
+                            legendLevel={d.p1_legend_level}
+                            championBadges={d.p1_champion_badges}
+                            showLv100Pill={false}
+                            badgeSize="xs"
+                          />
+                        </button>
+                        <span className="text-[#7ae4e7]">&amp;</span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile?.(d.player2_id)}
+                          title="Abrir Perfil do Jogador"
+                          className="hover:underline cursor-pointer text-left"
+                        >
+                          <PlayerNameTag
+                            name={d.p2_tagged_name || d.p2_name}
+                            isGoldName={Boolean(d.p2_is_gold_name)}
+                            legendLevel={d.p2_legend_level}
+                            championBadges={d.p2_champion_badges}
+                            showLv100Pill={false}
+                            badgeSize="xs"
+                          />
+                        </button>
+                        {d.involves_user && (
+                          <span className="ml-1 rounded bg-[#ffd700] text-[#0c1622] px-1.5 text-[9px]">SUA DUPLA</span>
+                        )}
+                        {d.same_org && (
+                          <span className="ml-1 rounded bg-[#13384d] border border-[#38b6ff] text-[#7ae4e7] px-1.5 text-[9px]">
+                            ORG+
+                          </span>
+                        )}
+                        {d.trial_status === "trial" && (
+                          <span className="ml-1 rounded bg-[#3b2c06] border border-[#f5c52b] text-[#f8ce46] px-1.5 text-[9px] font-bold uppercase">
+                            EM TESTE
+                          </span>
+                        )}
+                        {d.trial_status === "official" && (
+                          <span className="ml-1 rounded bg-[#113829] border border-[#34d399] text-[#6ee7b7] px-1.5 text-[9px] font-bold uppercase">
+                            DUO OFICIAL
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[#7c97b0] font-num">
+                        OVR {d.p1_ovr} + {d.p2_ovr}
+                        {d.p1_legend_level || d.p2_legend_level ? (
+                          <span className="ml-1.5 text-[#9cb5cc]">
+                            • Nv.{d.p1_legend_level ?? "?"} / Nv.{d.p2_legend_level ?? "?"}
+                          </span>
+                        ) : null}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{d.region}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5">
+                        <LegendAvatar src={d.p1_portrait} name={d.p1_legend} size="xs" />
+                        <LegendAvatar src={d.p2_portrait} name={d.p2_legend} size="xs" />
+                        <span className="text-[#b4c8db] text-[11px] truncate max-w-36">
+                          {d.p1_legend} + {d.p2_legend}
+                        </span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <OvrBadge ovr={d.avg_overall ?? 75} size="sm" />
+                    </td>
+                    <td className="py-2.5 px-3 font-num">
+                      <span className="text-[#ffd700]">{d.elo_2v2}</span>
+                      <span className="text-[#6f8ba6] text-[10px]"> / {d.peak_elo_2v2 ?? d.elo_2v2}</span>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#b4c8db]">
+                      {d.wins}-{d.losses} <span className="text-[10px] text-[#7ae4e7]">({d.winrate}%)</span>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-white">{d.chemistry}/100</td>
+                    <td className="py-2.5 px-3 font-num">
+                      <span className="rounded bg-[#2b1d45] border border-[#8e5be0] px-2 py-0.5 text-[#d8b4fe]">
+                        {Math.round(d.pr_score ?? 0)}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : tab === "earnings" ? (
+            <table className="w-full text-left text-xs corehalla-table">
+              <thead>
+                <tr>
+                  <th className="py-3 px-3">Rank</th>
+                  <th className="py-3 px-3">Elo</th>
+                  <th className="py-3 px-3">Jogador</th>
+                  <th className="py-3 px-3">Serv.</th>
+                  <th className="py-3 px-3">Lenda</th>
+                  <th className="py-3 px-3">OVR</th>
+                  <th className="py-3 px-3">Earnings Totais</th>
+                  <th className="py-3 px-3">Títulos</th>
+                  <th className="py-3 px-3">PR Score</th>
+                </tr>
+              </thead>
+              <tbody>
+                {players.map((p) => (
+                  <tr
+                    key={p.id}
+                    className={
+                      p.is_user
+                        ? "!bg-[#173d59] ring-1 ring-inset ring-[#38b6ff]"
+                        : p.is_retired_legend
+                          ? "!bg-[#2c2510]"
+                          : ""
+                    }
+                  >
+                    <td className="py-2.5 px-3 font-num text-[#8ba5bf]">#{p.rank}</td>
+                    <td className="py-2.5 px-3">
+                      {p.rank_info && (
+                        <img src={p.rank_info.icon_url} alt={p.rank_info.tier_pt} className="w-7 h-7 object-contain" />
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile?.(p.id)}
+                          title="Abrir Perfil do Jogador"
+                          className="hover:underline cursor-pointer text-left"
+                        >
+                          <PlayerNameTag
+                            name={p.tagged_name || p.name}
+                            isGoldName={Boolean(p.is_gold_name)}
+                            legendLevel={p.main_legend_level}
+                            championBadges={p.champion_badges}
+                            isRetired={Boolean(p.is_retired_legend)}
+                            badgeSize="xs"
+                          />
+                        </button>
+                        {p.is_user ? (
+                          <span className="rounded bg-[#38b6ff] text-[#0c1622] px-1.5 text-[9px]">VOCÊ</span>
+                        ) : null}
+                      </div>
+                      {p.org_name && (
+                        <div className="text-[10px] mt-0.5" style={{ color: p.org_color || "#7ae4e7" }}>
+                          {p.org_name}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{p.region}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-2">
+                        <LegendAvatar
+                          src={p.legend_portrait}
+                          name={p.main_legend}
+                          size="xs"
+                          borderColor={p.is_gold_name ? "#f8ce46" : "#38b6ff"}
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-white">{p.main_legend}</span>
+                          {p.main_legend_level ? (
+                            <span
+                              className={`rounded px-1.5 py-[1px] font-num text-[10px] font-bold ${
+                                p.main_legend_level >= 100
+                                  ? "bg-[#3b2c06] border border-[#f5c52b] text-[#f8ce46]"
+                                  : "bg-[#143047] border border-[#2d5778] text-[#7ae4e7]"
+                              }`}
+                            >
+                              Nv.{p.main_legend_level}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <OvrBadge ovr={p.overall} size="sm" />
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-sm text-[#3dd68c]">
+                      USD {Math.round(p.earnings || 0).toLocaleString("en-US")}
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#ffd700]">
+                      {p.titles_1v1 + p.titles_2v2}{" "}
+                      <span className="text-[10px] text-[#8fa9c2]">
+                        ({p.titles_1v1} / {p.titles_2v2})
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 font-num">
+                      <span className="rounded bg-[#2b1d45] border border-[#8e5be0] px-2 py-0.5 text-[#d8b4fe]">
+                        {Math.round(p.pr_score_1v1 ?? 0)}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <table className="w-full text-left text-xs corehalla-table">
+              <thead>
+                <tr>
+                  <th className="py-3 px-3">{tab === "pr" ? "PR #" : "Rank"}</th>
+                  <th className="py-3 px-3">Elo</th>
+                  <th className="py-3 px-3">Jogador</th>
+                  <th className="py-3 px-3">Serv.</th>
+                  <th className="py-3 px-3">Lenda</th>
+                  <th className="py-3 px-3">OVR / POT</th>
+                  <th className="py-3 px-3">Rating / Peak</th>
+                  <th className="py-3 px-3">V-D (WR)</th>
+                  <th className="py-3 px-3">PR Score</th>
+                  {tab === "pr" && <th className="py-3 px-3">Earnings</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {players.map((p) => {
+                  const games = p.wins_1v1 + p.losses_1v1;
+                  const wr = games > 0 ? `${Math.round((p.wins_1v1 / games) * 100)}%` : "-";
+                  return (
+                    <tr
+                      key={p.id}
+                      className={
+                        p.is_user
+                          ? "!bg-[#173d59] ring-1 ring-inset ring-[#38b6ff]"
+                          : p.is_retired_legend
+                            ? "!bg-[#2c2510]"
+                            : ""
+                      }
+                    >
+                      <td className="py-2.5 px-3 font-num text-[#8ba5bf]">#{p.rank}</td>
+                      <td className="py-2.5 px-3">
+                        {p.rank_info && (
+                          <img
+                            src={p.rank_info.icon_url}
+                            alt={p.rank_info.tier_pt}
+                            title={`${p.rank_info.tier_pt} ${p.rank_info.sub_roman}`}
+                            className="w-7 h-7 object-contain"
+                          />
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => onOpenProfile?.(p.id)}
+                            title="Abrir Perfil do Jogador"
+                            className="hover:underline cursor-pointer text-left"
+                          >
+                            <PlayerNameTag
+                              name={p.tagged_name || p.name}
+                              isGoldName={Boolean(p.is_gold_name)}
+                              legendLevel={p.main_legend_level}
+                              championBadges={p.champion_badges}
+                              isRetired={Boolean(p.is_retired_legend)}
+                              badgeSize="xs"
+                            />
+                          </button>
+                          {p.is_user ? (
+                            <span className="rounded bg-[#38b6ff] text-[#0c1622] px-1.5 text-[9px]">VOCÊ</span>
+                          ) : null}
+                        </div>
+                        {p.org_name && (
+                          <div className="text-[10px] mt-0.5" style={{ color: p.org_color || "#7ae4e7" }}>
+                            {p.org_name}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{p.region}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-2">
+                          <LegendAvatar
+                            src={p.legend_portrait}
+                            name={p.main_legend}
+                            size="xs"
+                            borderColor={p.is_gold_name ? "#f8ce46" : "#38b6ff"}
+                          />
+                          <div>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-white">{p.main_legend}</span>
+                              {p.main_legend_level ? (
+                                <span
+                                  className={`rounded px-1.5 py-[1px] font-num text-[10px] font-bold ${
+                                    p.main_legend_level >= 100
+                                      ? "bg-[#3b2c06] border border-[#f5c52b] text-[#f8ce46]"
+                                      : "bg-[#143047] border border-[#2d5778] text-[#7ae4e7]"
+                                  }`}
+                                >
+                                  Nv.{p.main_legend_level}
+                                </span>
+                              ) : null}
+                            </div>
+                            <div className="text-[10px] text-[#7c97b0]">
+                              {p.weapon1} / {p.weapon2}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex items-center gap-1.5">
+                          <OvrBadge ovr={p.overall} size="sm" />
+                          <span className="font-num text-[11px] text-[#8ba5bf]">/{p.potential}</span>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3 font-num">
+                        <span className="text-[#ffd700]">{p.elo_1v1}</span>
+                        <span className="text-[#6f8ba6] text-[10px]"> / {p.peak_elo_1v1 ?? p.elo_1v1}</span>
+                      </td>
+                      <td className="py-2.5 px-3 font-num text-[#b4c8db]">
+                        {p.wins_1v1}-{p.losses_1v1} <span className="text-[10px] text-[#7ae4e7]">({wr})</span>
+                      </td>
+                      <td className="py-2.5 px-3 font-num">
+                        <span className="rounded bg-[#2b1d45] border border-[#8e5be0] px-2 py-0.5 text-[#d8b4fe]">
+                          {Math.round(p.pr_score_1v1 ?? 0)}
+                        </span>
+                      </td>
+                      {tab === "pr" && (
+                        <td className="py-2.5 px-3 font-num text-[#3dd68c]">
+                          USD {Math.round(p.earnings || 0).toLocaleString("en-US")}
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Fast Pagination Controls */}
+        <div className="flex items-center justify-between px-4 py-3 bg-[#111a24] border-t-2 border-[#253c54] text-xs">
+          <span className="text-[#8ba5bf] font-num">
+            Página {page} de {activeTotalPages}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              disabled={page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="brawl-btn-slate px-3 py-1.5 inline-flex items-center gap-1 cursor-pointer disabled:opacity-35"
+            >
+              <ChevronLeft className="w-4 h-4" /> Anterior
+            </button>
+            <button
+              disabled={page >= activeTotalPages}
+              onClick={() => setPage((p) => Math.min(activeTotalPages, p + 1))}
+              className="brawl-btn-slate px-3 py-1.5 inline-flex items-center gap-1 cursor-pointer disabled:opacity-35"
+            >
+              Próxima <ChevronRight className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </Panel>
+    </div>
+  );
+}

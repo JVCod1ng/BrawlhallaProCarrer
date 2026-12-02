@@ -1,0 +1,1729 @@
+"""Comprehensive test suite for Pro Brawlhalla Career v4:
+- 2026 PR Overall calibration (neeze -> 85, BBBalloonBoy -> 97, Godly/Marckiemoo -> 96, yüz -> 95, IRIS org)
+- 45,000+ Official API players (5,000/region) + Real 2v2 Teams fast bulk seeding
+- 128 / 256 / 1024 High-Performance Single & Double Elimination Brackets + Bracket Reset
+- Ranked 1v1 & Ranked 2v2 queues (NO Map Striking) + 10-match Duo MD10 Reveal + Reset on Partner Switch
+- Complete 2v2 Rankings with Tiers, Peak ELO, Winrate, Org Tags & MD10 status
+- Native .replay Binary Parser & Tournament 1-2-1 Map Striking
+- Verified removal of deprecated Auto-Starter & Print/OCR endpoints
+"""
+
+from pathlib import Path
+import sys
+import time
+
+from fastapi.testclient import TestClient
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import app.config as cfg
+import app.db.database as db_mod
+from app.data.api_sync import load_master_cache
+from app.data.legends import get_legend_info, normalize_legend
+from app.data.pr_2026 import compute_pr_calibrated_overall, match_pr_profile
+from app.data.world_seed import create_new_career
+from app.engine.brackets import auto_simulate_cpu_series, generate_bracket, record_game_and_advance
+from app.engine.ranks import get_rank_tier_info
+from app.main import app as fastapi_app
+from app.replay.parser import build_synthetic_replay_bytes, parse_replay_bytes
+
+
+@pytest.fixture()
+def isolated_db(tmp_path: Path, monkeypatch):
+    test_db = tmp_path / "test_career.db"
+    monkeypatch.setattr(cfg, "DB_PATH", test_db)
+    monkeypatch.setattr(db_mod, "DB_PATH", test_db)
+    db_mod.init_db(test_db)
+    return test_db
+
+
+def _accept_week_camp_invites(client: TestClient, cid: int) -> list[int]:
+    """Helper: accepts pending mandatory Camp Invites in Inbox and returns launched tournament IDs (1v1 first, 2v2 second)."""
+    inbox = client.get(f"/api/careers/{cid}/inbox").json()
+    invites = [
+        m for m in inbox
+        if m["category"] == "tournament_invite" and m["status"] in ("unread", "read")
+    ]
+    invites.sort(key=lambda m: 0 if m["payload"].get("mode") == "1v1" else 1)
+    tids: list[int] = []
+    for inv in invites:
+        resp = client.post(f"/api/careers/{cid}/inbox/{inv['id']}", json={"action": "accept"})
+        assert resp.status_code == 200, resp.text
+        tids.append(resp.json()["tournament_id"])
+    return tids
+
+
+def test_five_new_legends_and_ranks_and_2026_pr():
+    expected = {
+        "Lady Vera": ("Chakram", "Scythe"),
+        "Rupture": ("Katars", "Rocket Lance"),
+        "Aurus": ("Chakram", "Spear"),
+        "Qinghua & Baobao": ("Cannon", "Orb"),
+        "Morgwyn": ("Greatsword", "Gauntlets"),
+    }
+    for name, (w1, w2) in expected.items():
+        info = get_legend_info(name)
+        assert info.name == name
+        assert (info.weapon1, info.weapon2) == (w1, w2)
+        assert info.strength + info.dexterity + info.defense + info.speed == 22
+
+    assert normalize_legend("Quinghua & Baobao") == "Qinghua & Baobao"
+    assert normalize_legend("ladyvelha") == "Lady Vera"
+
+    assert get_rank_tier_info(1250).tier == "Silver"
+    assert get_rank_tier_info(1520).tier == "Gold"
+    assert get_rank_tier_info(1800).tier == "Platinum"
+    assert get_rank_tier_info(1700).sub_roman == "I"   # Plat 1 = I
+    assert get_rank_tier_info(1990).sub_roman == "V"   # Plat 5 = V
+    assert get_rank_tier_info(2150).tier == "Diamond"
+    assert get_rank_tier_info(2500, wins=120, region_rank=10).tier == "Valhallan"
+
+    # 2026 PR calibration checks (neeze lowered from 90 -> 85, BBBalloonBoy -> 97, Godly -> 96, yüz -> 95)
+    assert match_pr_profile("KD | neeze").overall == 85
+    assert match_pr_profile("BBBalloonBoy").overall == 97
+    assert match_pr_profile("Godly").overall == 96
+    assert match_pr_profile("Marckiemoo").overall == 96
+    assert match_pr_profile("yüz").overall == 95
+    assert match_pr_profile("IRIS | Shira").org == "IRIS"
+
+    ovr_neeze, _, _ = compute_pr_calibrated_overall("KD | neeze", "BRZ", 2480, 2510, 140, 45, 12, "Valhallan")
+    assert ovr_neeze == 85
+    # Non-PR high ladder grinder stays capped below Tier-1 PR pros
+    ovr_grinder, _, _ = compute_pr_calibrated_overall("RandomLadderGuy", "BRZ", 2450, 2480, 120, 60, 15, "Valhallan")
+    assert ovr_grinder <= 86
+
+
+def test_master_cache_and_fast_bulk_seed(isolated_db):
+    cache = load_master_cache()
+    assert cache is not None, "master_rankings.json deve estar sincronizado!"
+    assert cache["total_players"] >= 44500
+    assert cache["total_teams_2v2"] >= 2000
+    assert len(cache["region_counts"]) == 9
+    for reg, cnt in cache["region_counts"].items():
+        assert cnt >= 4900, f"Região {reg} teve apenas {cnt} jogadores"
+
+    t0 = time.time()
+    with db_mod.get_conn() as conn:
+        cid = create_new_career(conn, "SpeedCheck", region="BRZ", main_legend="Aurus", starting_tier="gold", seed=42)
+        total_p = conn.execute("SELECT COUNT(*) FROM players WHERE career_id = ?", (cid,)).fetchone()[0]
+        total_duos = conn.execute("SELECT COUNT(*) FROM duos WHERE career_id = ? AND is_active = 1", (cid,)).fetchone()[0]
+        iris = conn.execute("SELECT id FROM organizations WHERE career_id = ? AND name = 'IRIS'", (cid,)).fetchone()
+        neeze = conn.execute(
+            "SELECT name, overall FROM players WHERE career_id = ? AND (LOWER(name) = 'neeze' OR LOWER(name) LIKE '%| neeze') ORDER BY overall DESC LIMIT 1",
+            (cid,),
+        ).fetchone()
+    elapsed = time.time() - t0
+
+    assert elapsed < 10.0, f"Bulk seeding de 45k demorou {elapsed:.2f}s"
+    assert total_p >= 44500
+    assert total_duos >= 2000
+    assert iris is not None
+    if neeze:
+        assert neeze["overall"] == 85
+
+
+def test_1024_player_bcx_double_elimination_performance_and_integrity(isolated_db):
+    """Generates and simulates a full 1024-entry BCX Double Elimination bracket (2,047 series!) in <3 seconds."""
+    with db_mod.get_conn() as conn:
+        cid = create_new_career(conn, "BcxChamp", region="BRZ", main_legend="Mordex", seed=11, use_master_cache=False)
+        base_players = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_user = 0", (cid,)
+        ).fetchall()
+        # Pad up to 1024 dummy entries using existing players for pure bracket stress test
+        cur = conn.execute(
+            """
+            INSERT INTO tournaments (
+                career_id, season, week, name, tier, mode, format, region,
+                bracket_size, prize_pool, points_pool, best_of_early, best_of_finals
+            ) VALUES (?, 1, 22, 'BCX 1024 Stress', 'bcx', '1v1', 'double_elimination', 'GLOBAL', 1024, 150000, 1200, 3, 5)
+            """,
+            (cid,),
+        )
+        tid = cur.lastrowid
+        conn.executemany(
+            "INSERT INTO tournament_entries (tournament_id, seed, player_id, entry_name) VALUES (?, ?, ?, ?)",
+            [
+                (tid, i + 1, base_players[i % len(base_players)]["id"], f"Entrant_{i + 1}")
+                for i in range(1024)
+            ],
+        )
+        rows = conn.execute("SELECT id, seed FROM tournament_entries WHERE tournament_id = ? ORDER BY seed ASC", (tid,)).fetchall()
+        entries_by_seed = {r["seed"]: r["id"] for r in rows}
+
+        t0 = time.time()
+        generate_bracket(conn, tid, cid, "1v1", "double_elimination", entries_by_seed, best_of_early=3, best_of_finals=5)
+        gen_time = time.time() - t0
+
+        series_count = conn.execute("SELECT COUNT(*) FROM series WHERE tournament_id = ?", (tid,)).fetchone()[0]
+        # 1024-entry DE = 1023 Winners + 1022 Losers + 1 GF + 1 GFR = 2047 series!
+        assert series_count == 2047
+
+        t1 = time.time()
+        sim_count = auto_simulate_cpu_series(conn, tid)
+        sim_time = time.time() - t1
+
+        t_done = conn.execute("SELECT status, winner_entry_id FROM tournaments WHERE id = ?", (tid,)).fetchone()
+        assert t_done["status"] == "completed"
+        assert t_done["winner_entry_id"] is not None
+        assert sim_count >= 2046
+        assert gen_time < 1.5, f"generate_bracket(1024) took {gen_time:.2f}s"
+        assert sim_time < 3.0, f"auto_simulate_cpu_series(1024) took {sim_time:.2f}s"
+
+
+def test_double_elimination_bracket_reset(isolated_db):
+    with db_mod.get_conn() as conn:
+        cid = create_new_career(conn, "Tester", region="BRZ", main_legend="Mordex", seed=7, use_master_cache=False)
+        players = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_user = 0 LIMIT 8", (cid,)
+        ).fetchall()
+
+        cur = conn.execute(
+            """
+            INSERT INTO tournaments (
+                career_id, season, week, name, tier, mode, format, region,
+                bracket_size, prize_pool, points_pool, best_of_early, best_of_finals
+            ) VALUES (?, 1, 5, 'Test DE Cup', 'seasonal', '1v1', 'double_elimination', 'BRZ', 8, 10000, 400, 3, 5)
+            """,
+            (cid,),
+        )
+        tid = cur.lastrowid
+        entries = {}
+        for seed, p in enumerate(players, start=1):
+            ec = conn.execute(
+                "INSERT INTO tournament_entries (tournament_id, seed, player_id, entry_name) VALUES (?, ?, ?, ?)",
+                (tid, seed, p["id"], p["name"]),
+            )
+            entries[seed] = ec.lastrowid
+
+        generate_bracket(conn, tid, cid, "1v1", "double_elimination", entries, best_of_early=3, best_of_finals=5)
+
+        while True:
+            ready = conn.execute(
+                "SELECT id FROM series WHERE tournament_id = ? AND status = 'ready' AND bracket_section != 'grand_final'",
+                (tid,),
+            ).fetchall()
+            if not ready:
+                break
+            for r in ready:
+                s = conn.execute("SELECT best_of FROM series WHERE id = ?", (r["id"],)).fetchone()
+                for _ in range(s["best_of"] // 2 + 1):
+                    record_game_and_advance(conn, r["id"], 1, "Small Brawlhalla", 2, 160)
+
+        gf = conn.execute(
+            "SELECT * FROM series WHERE tournament_id = ? AND bracket_section = 'grand_final'", (tid,)
+        ).fetchone()
+        res = {}
+        for _ in range(3):
+            res = record_game_and_advance(conn, gf["id"], 2, "Demon Island", 1, 210)
+        assert res["bracket_reset_triggered"] is True
+        assert res["tournament_completed"] is False
+
+        gfr = conn.execute(
+            "SELECT * FROM series WHERE tournament_id = ? AND bracket_section = 'grand_final_reset'", (tid,)
+        ).fetchone()
+        for _ in range(3):
+            res = record_game_and_advance(conn, gfr["id"], 2, "Apocalypse", 2, 195)
+        assert res["tournament_completed"] is True
+
+
+def test_native_replay_binary_parser():
+    raw = build_synthetic_replay_bytes(
+        entities=[
+            {"entity_id": 1, "name": "VitorPro", "team": 1, "hero_id": 71, "is_bot": False},
+            {"entity_id": 2, "name": "Kyna", "team": 2, "hero_id": 16, "is_bot": True},
+        ],
+        deaths=[(2, 42000), (1, 88000), (2, 134000), (2, 189000)],
+        results={1: 1, 2: 2},
+        level_id=11,
+        starting_stocks=3,
+        end_timestamp_ms=192000,
+    )
+    parsed = parse_replay_bytes(raw, filename="[9.10] SmallBrawlhalla (2026-11-30).replay")
+    assert parsed.partial is False
+    assert parsed.map_name == "Small Brawlhalla"
+    assert parsed.entities[0].legend_name == "Aurus"
+    assert parsed.winner_names == ["VitorPro"]
+    assert parsed.winner_stocks_remaining == 2
+
+
+def test_full_v4_api_ranked_2v2_md10_and_128_open_cup(isolated_db):
+    client = TestClient(fastapi_app)
+
+    # 0. Deprecated Auto-Starter and OCR endpoints MUST be gone (404)!
+    assert client.get("/api/automation/status").status_code == 404
+    assert client.post("/api/replays/ocr/capture", json={}).status_code in (404, 405)
+
+    # 1. Create career
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "VitorPro",
+            "region": "BRZ",
+            "main_legend": "Lady Vera",
+            "archetype": "Rushdown",
+            "starting_tier": "platinum",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # 2. Initial Duo starts in MD10 (0/10, unranked)
+    dash0 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash0["active_duo"]["md10_completed"] is False
+    assert dash0["active_duo"]["md10_games"] == 0
+    assert dash0["active_duo"]["rank_info"]["tier"] == "Unranked"
+
+    # 3. Play 10 Ranked 2v2 matches (8 on Day 1 + advance 1 day + 2 on Day 2) -> MD10 completes on match #10!
+    for match_idx in range(1, 11):
+        if match_idx == 9:
+            adv_d = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1})
+            assert adv_d.status_code == 200
+        rk2 = client.post(f"/api/careers/{cid}/ranked", json={"mode": "2v2", "best_of": 1})
+        assert rk2.status_code == 200, rk2.text
+        sid = rk2.json()["series_id"]
+
+        brief = client.get(f"/api/careers/{cid}/series/{sid}").json()
+        assert brief["is_tournament"] is False
+        assert brief["map_strike"] is None  # NO Map Striking in Ranked 2v2!
+        assert brief["series"]["mode"] == "2v2"
+        assert client.post(f"/api/careers/{cid}/series/{sid}/map-strike", json={"map_name": "Small Brawlhalla"}).status_code == 400
+
+        res = client.post(
+            f"/api/careers/{cid}/series/{sid}/record-game",
+            json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 150, "source": "replay"},
+        ).json()
+        assert res["md10_games"] == match_idx
+        if match_idx < 10:
+            assert res["md10_just_completed"] is False
+        else:
+            assert res["md10_just_completed"] is True
+            assert res["revealed_elo_2v2"] is not None
+
+    # Now duo appears in 2v2 Rankings with official Rank!
+    rk_2v2 = client.get(f"/api/careers/{cid}/rankings?sort_by_2v2=elo_2v2&page=1&page_size=50").json()
+    assert rk_2v2["total_2v2"] >= 50
+    assert rk_2v2["user_duo_status"]["md10_completed"] is True
+    assert rk_2v2["user_duo_status"]["rank_2v2"] is not None
+    assert rk_2v2["duos_2v2"][0]["rank_info"]["icon_url"].startswith("/assets/")
+
+    # 4. Switching Duo Partner MUST reset MD10 back to 0/10!
+    hub = client.get(f"/api/careers/{cid}/duos").json()
+    willing = next(c for c in hub["candidates"] if c["likely_accepts"])
+    inv = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": willing["id"]}).json()
+    assert inv["accepted"] is True
+    dash_after_switch = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_after_switch["active_duo"]["md10_completed"] is False
+    assert dash_after_switch["active_duo"]["md10_games"] == 0
+
+    # 5. Advance to Week 2 -> Mandatory Camp Invites sent to Inbox -> Accept both -> 128 (1v1) & 256 (2v2)!
+    adv = client.post(f"/api/careers/{cid}/advance-week")
+    assert adv.status_code == 200
+    assert len(adv.json()["tournament_invites_sent"]) == 2
+    launched = _accept_week_camp_invites(client, cid)
+    assert len(launched) == 2
+
+    # Verify scalable bracket endpoint (my_path, top16, round) for 128-player Open Cup!
+    t1_detail = client.get(f"/api/careers/{cid}/tournaments/{launched[0]}?view=top16").json()
+    assert t1_detail["tournament"]["bracket_size"] == 128
+    assert t1_detail["tournament"]["total_players_count"] == 128
+    assert len(t1_detail["rounds_summary"]) == 7  # 128 SE has 7 rounds (R128..Final)
+    assert len(t1_detail["series"]) <= 16  # Top 16 view stays lightweight!
+
+    t2_detail = client.get(f"/api/careers/{cid}/tournaments/{launched[1]}?view=my_path").json()
+    assert t2_detail["tournament"]["mode"] == "2v2"
+    assert t2_detail["tournament"]["bracket_size"] == 128
+    assert t2_detail["tournament"]["total_players_count"] == 256
+    assert t2_detail["user_entry"] is not None
+    assert len(t2_detail["series"]) >= 1
+
+    # Verify 1-2-1 Map Striking works in Tournament match
+    camp_sid = t1_detail["user_entry"]["active_series_id"]
+    cbrief = client.get(f"/api/careers/{cid}/series/{camp_sid}").json()
+    assert cbrief["is_tournament"] is True
+    assert cbrief["map_strike"] is not None
+    pool = cbrief["map_strike"]["pool"]
+    st1 = client.post(f"/api/careers/{cid}/series/{camp_sid}/map-strike", json={"map_name": pool[0]}).json()["map_strike"]
+    rem = [m for m in st1["pool"] if m not in st1["banned"]]
+    st2 = client.post(f"/api/careers/{cid}/series/{camp_sid}/map-strike", json={"map_name": rem[0]}).json()["map_strike"]
+    assert st2["picked_map"] == rem[1]
+
+
+def test_v5_org_bootcamps_regional_isolation_originals_lock_sweep_2x_and_secret_prodigy(isolated_db):
+    client = TestClient(fastapi_app)
+
+    # 1. Create career in BRZ
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "BossVitor",
+            "region": "BRZ",
+            "main_legend": "Scarlet",
+            "archetype": "Rushdown",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # Verify (Secret) Player 101304040 has Potential 91 & real legends Scarlet/Val
+    with db_mod.get_conn() as conn:
+        prodigy = conn.execute(
+            "SELECT id, name, overall, potential, main_legend, secondary_legend FROM players WHERE career_id = ? AND brawlhalla_id = 101304040",
+            (cid,),
+        ).fetchone()
+        assert prodigy is not None
+        assert prodigy["potential"] == 91
+        assert prodigy["main_legend"] == "Scarlet"
+        assert prodigy["secondary_legend"] == "Val"
+        prodigy_start_ovr = prodigy["overall"]
+
+        # Give career plenty of earnings to test ORG creation, upgrades, signing, and bootcamps
+        conn.execute("UPDATE careers SET cash = 250000, reputation = 95, fanbase = 18000 WHERE id = ?", (cid,))
+
+    # 2. Verify 2x ELO gain on Ranked MD3 2-0 sweep vs normal 2-1 win!
+    from app.engine.elo import compute_elo_delta
+
+    rk_md3 = client.post(f"/api/careers/{cid}/ranked", json={"mode": "1v1", "best_of": 3}).json()
+    md3_sid = rk_md3["series_id"]
+    with db_mod.get_conn() as conn:
+        srow = conn.execute("SELECT p1_a_id, p2_a_id FROM series WHERE id = ?", (md3_sid,)).fetchone()
+        e1 = conn.execute("SELECT elo_1v1 FROM players WHERE id = ?", (srow["p1_a_id"],)).fetchone()[0]
+        e2 = conn.execute("SELECT elo_1v1 FROM players WHERE id = ?", (srow["p2_a_id"],)).fetchone()[0]
+        base_gain, _ = compute_elo_delta(e1, e2, k_factor=24.0, dominance_bonus=1.0)
+
+    client.post(f"/api/careers/{cid}/series/{md3_sid}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 150})
+    sweep_res = client.post(f"/api/careers/{cid}/series/{md3_sid}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 140}).json()
+    assert sweep_res["series_completed"] is True
+    assert sweep_res["sweep_2_0_bonus"] is True
+    assert sweep_res["elo_delta_user"] == base_gain * 2
+
+    # 3. Verify Expanded Shop Upgrades exist (13 upgrades including new high-end items)
+    hub = client.get(f"/api/careers/{cid}/hub").json()
+    assert len(hub["upgrades"]) >= 13
+    priv_center = next(u for u in hub["upgrades"] if u["code"] == "private_training_center")
+    buy_res = client.post(f"/api/careers/{cid}/upgrades/{priv_center['id']}/buy")
+    assert buy_res.status_code == 200
+
+    # 4. Found Own ORG (USD 75,000 initial capital) + Upgrade Structure + Test The Originals Transfer Block!
+    c_org = client.post(
+        f"/api/careers/{cid}/org/create",
+        json={"name": "Valhalla Kings", "tag": "VHK", "color_hex": "#ffd700", "region": "BRZ"},
+    )
+    assert c_org.status_code == 200
+    assert c_org.json()["tag"] == "VHK"
+
+    up_res = client.post(f"/api/careers/{cid}/org/upgrade", json={"pillar": "facility"})
+    assert up_res.status_code == 200
+    assert up_res.json()["new_level"] == 2
+
+    # Attempt to sign a "The Originals" legend MUST be blocked (400)!
+    with db_mod.get_conn() as conn:
+        orig_p = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_retired_legend = 1 LIMIT 1", (cid,)
+        ).fetchone()
+        brz_fa = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND organization_id IS NULL AND region = 'BRZ' AND overall BETWEEN 70 AND 78 LIMIT 1",
+            (cid,),
+        ).fetchone()
+    assert orig_p is not None and brz_fa is not None
+
+    blocked = client.post(
+        f"/api/careers/{cid}/org/sign",
+        json={"target_player_id": orig_p["id"], "prize_cut_pct": 15, "weeks_total": 16},
+    )
+    assert blocked.status_code == 400
+    assert "Originals" in blocked.json()["detail"]
+
+    # Sign regular BRZ player -> succeeds -> verify Same-ORG Duo Synergy!
+    signed = client.post(
+        f"/api/careers/{cid}/org/sign",
+        json={"target_player_id": brz_fa["id"], "prize_cut_pct": 15, "weeks_total": 16},
+    ).json()
+    assert signed["accepted"] is True
+
+    duo_inv = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": brz_fa["id"]}).json()
+    assert duo_inv["accepted"] is True
+    assert duo_inv["same_org"] is True
+    assert duo_inv["starting_chemistry"] >= 76  # +18 same-org bonus!
+
+    dash_org = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_org["user"]["tagged_name"].startswith("VHK |")
+    assert dash_org["active_duo"]["same_org"] is True
+    assert dash_org["active_duo"]["chemistry_bot_bonus"] >= 4  # high chem +2 + same_org +2!
+
+    # 5. Pay ORG Bootcamp for signed player to EU + Book Solo Bootcamp to US-E -> Advance to Week 2!
+    org_trip = client.post(
+        f"/api/careers/{cid}/org/bootcamp",
+        json={"target_region": "EU", "weeks": 4, "player_id": brz_fa["id"]},
+    )
+    assert org_trip.status_code == 200
+    assert org_trip.json()["sent_count"] == 1
+
+    solo_trip = client.post(f"/api/careers/{cid}/bootcamp", json={"target_region": "US-E", "weeks": 3})
+    assert solo_trip.status_code == 200
+
+    adv = client.post(f"/api/careers/{cid}/advance-week")
+    assert adv.status_code == 200
+    assert len(adv.json()["tournament_invites_sent"]) == 2
+    launched = _accept_week_camp_invites(client, cid)
+    assert len(launched) == 2
+
+    # Because user is on Bootcamp in US-E, Week 2 Regional Open Cup MUST be US-E and contain ONLY US-E/bootcamp entrants!
+    with db_mod.get_conn() as conn:
+        t1 = conn.execute("SELECT id, name, region FROM tournaments WHERE id = ?", (launched[0],)).fetchone()
+        t2 = conn.execute("SELECT id, name, region FROM tournaments WHERE id = ?", (launched[1],)).fetchone()
+        assert t1["region"] == "US-E"
+        assert "US-E" in t1["name"]
+        assert t2["region"] == "US-E"
+
+        foreign_1v1 = conn.execute(
+            """
+            SELECT COUNT(*) FROM tournament_entries te
+            JOIN players p ON p.id = te.player_id
+            WHERE te.tournament_id = ? AND p.is_user = 0
+              AND p.region != 'US-E' AND COALESCE(p.bootcamp_region, '') != 'US-E'
+            """,
+            (t1["id"],),
+        ).fetchone()[0]
+        assert foreign_1v1 == 0
+
+        foreign_2v2 = conn.execute(
+            """
+            SELECT COUNT(*) FROM tournament_entries te
+            JOIN duos d ON d.id = te.duo_id
+            JOIN players p1 ON p1.id = d.player1_id
+            JOIN players p2 ON p2.id = d.player2_id
+            WHERE te.tournament_id = ? AND p1.is_user = 0 AND p2.is_user = 0
+              AND ((p1.region != 'US-E' AND COALESCE(p1.bootcamp_region, '') != 'US-E')
+                OR (p2.region != 'US-E' AND COALESCE(p2.bootcamp_region, '') != 'US-E'))
+            """,
+            (t2["id"],),
+        ).fetchone()[0]
+        assert foreign_2v2 == 0
+
+    # Finish Saturday Sábrawldo #1 then advance past Monday Jan 12 so ORG weekly settlement runs!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE series SET status = 'completed' WHERE career_id = ? AND tournament_id IS NOT NULL", (cid,))
+        conn.execute("UPDATE tournaments SET status = 'completed' WHERE career_id = ?", (cid,))
+    adv_mon = client.post(f"/api/careers/{cid}/advance-day", json={"days": 3})
+    assert adv_mon.status_code == 200
+    assert adv_mon.json()["mondays_settled"] == 1
+
+    with db_mod.get_conn() as conn:
+        # ORG finance logs MUST record Monday weekly settlement with Taxes (12%), Upkeep & Payroll!
+        org_logs = conn.execute("SELECT * FROM org_finance_logs WHERE career_id = ? ORDER BY id DESC", (cid,)).fetchall()
+        assert any(l["tax_expense"] > 0 and l["upkeep_expense"] > 0 for l in org_logs)
+
+        # Simulate 10 more weeks of _tick_npc_progression to verify player 101304040 rises significantly faster!
+        import random as _rnd
+        from app.engine.season import _tick_npc_progression
+
+        for wk in range(3, 15):
+            _tick_npc_progression(conn, cid, 1, wk, _rnd.Random(wk + 100), "2026-12-01T12:00:00")
+        prodigy_after = conn.execute(
+            "SELECT overall FROM players WHERE career_id = ? AND brawlhalla_id = 101304040", (cid,)
+        ).fetchone()[0]
+        assert prodigy_after >= prodigy_start_ovr + 6, f"Prodigy OVR only went {prodigy_start_ovr} -> {prodigy_after}"
+
+
+def test_strict_live_valhallan_rules_100_wins_top100_and_camp_avatars(isolated_db):
+    """Verifies all 3 Valhallan fixes:
+    1) Strictly requires 100+ wins (99 wins at #1 stays Diamond; 100 wins becomes Valhallan)
+    2) Dropping out of regional Top 100 immediately demotes to Diamond (ignoring stale api_tier='Valhallan')
+    3) Earned Valhallan avatar appears in Camps VS screen, Camps bracket cards, Dashboard, Career Select & Global Ranking!
+    """
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "ValTester",
+            "region": "BRZ",
+            "main_legend": "Mordex",
+            "archetype": "Rushdown",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # 1. Put user at #1 BRZ (3200 ELO) with 99 wins -> MUST still be Diamond!
+    with db_mod.get_conn() as conn:
+        uid = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (cid,)).fetchone()[0]
+        conn.execute("UPDATE players SET elo_1v1 = 3200, wins_1v1 = 99 WHERE id = ?", (uid,))
+
+        # Also force a player ranked outside Top 100 BRZ to have stale api_tier='Valhallan', 200 wins, 2050 ELO
+        outside_p = conn.execute(
+            """
+            SELECT id FROM players
+            WHERE career_id = ? AND region = 'BRZ' AND is_user = 0
+            ORDER BY elo_1v1 DESC LIMIT 1 OFFSET 140
+            """,
+            (cid,),
+        ).fetchone()
+        conn.execute(
+            "UPDATE players SET api_tier = 'Valhallan', wins_1v1 = 220, elo_1v1 = 2050 WHERE id = ?",
+            (outside_p["id"],),
+        )
+
+    dash_99 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_99["user"]["regional_rank_1v1"] == 1
+    assert dash_99["user"]["rank_info"]["tier"] == "Diamond"  # 99 wins is NOT Valhallan!
+
+    # Every player returned by tier=Valhallan MUST have >= 100 wins AND be inside Top 100 of their region!
+    val_list = client.get(f"/api/careers/{cid}/rankings?region=BRZ&tier=Valhallan&page=1&page_size=100").json()
+    assert val_list["total_1v1"] <= 100
+    for p in val_list["players_1v1"]:
+        assert p["wins_1v1"] >= 100
+        assert p["elo_1v1"] >= 2000
+        assert p["id"] != outside_p["id"]  # #141 with stale api_tier='Valhallan' MUST NOT appear!
+        assert p["id"] != uid              # 99 wins MUST NOT appear!
+
+    # Confirm the dropped #141 player renders as Diamond (NOT Valhallan) in Rankings
+    rk_diamond = client.get(f"/api/careers/{cid}/rankings?region=BRZ&tier=Diamond&page=1&page_size=100").json()
+    assert all(p["rank_info"]["tier"] == "Diamond" for p in rk_diamond["players_1v1"])
+
+    # 2. Bump user to 100 wins -> IMMEDIATELY Valhallan across Dashboard, Career Select, Global Rankings, AND Camps!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE players SET wins_1v1 = 100 WHERE id = ?", (uid,))
+
+    dash_100 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_100["user"]["rank_info"]["tier"] == "Valhallan"
+    assert dash_100["user"]["rank_info"]["icon_url"].endswith("Valhallan.webp")
+
+    # Career Select card shows Valhallan
+    careers_list = client.get("/api/careers").json()
+    assert careers_list[0]["rank_info"]["tier"] == "Valhallan"
+
+    # Global Rankings (region=ALL) shows user as Valhallan
+    global_rk = client.get(f"/api/careers/{cid}/rankings?search=ValTester").json()
+    assert global_rk["players_1v1"][0]["rank_info"]["tier"] == "Valhallan"
+
+    # 3. Advance to Week 2 -> Accept 1v1 Open Cup #1 invite -> User's Valhallan avatar MUST show in BOTH Bracket AND VS Screen!
+    adv = client.post(f"/api/careers/{cid}/advance-week").json()
+    assert len(adv["tournament_invites_sent"]) == 2
+    launched = _accept_week_camp_invites(client, cid)
+    t1_id = launched[0]
+    bracket = client.get(f"/api/careers/{cid}/tournaments/{t1_id}?view=my_path").json()
+    assert bracket["user_entry"]["rank_icon"].endswith("Valhallan.webp")
+    camp_sid = bracket["user_entry"]["active_series_id"]
+
+    # VS Screen inside the Camp MUST show Valhallan avatar for the user!
+    vs = client.get(f"/api/careers/{cid}/series/{camp_sid}").json()
+    u_fighter = next(p for p in (vs["side1"]["players"] + vs["side2"]["players"]) if p["is_user"])
+    assert u_fighter["rank_info"]["tier"] == "Valhallan"
+    assert u_fighter["rank_info"]["icon_url"].endswith("Valhallan.webp")
+
+    # 4. If user falls to #150 in BRZ (2050 ELO, 100 wins) -> IMMEDIATELY drops back to Diamond everywhere!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE players SET elo_1v1 = 2050 WHERE id = ?", (uid,))
+    dash_dropped = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_dropped["user"]["regional_rank_1v1"] > 100
+    assert dash_dropped["user"]["rank_info"]["tier"] == "Diamond"
+    vs_dropped = client.get(f"/api/careers/{cid}/series/{camp_sid}").json()
+    u_dropped = next(p for p in (vs_dropped["side1"]["players"] + vs_dropped["side2"]["players"]) if p["is_user"])
+    assert u_dropped["rank_info"]["tier"] == "Diamond"
+
+
+def test_v6_ranked_md3_count_rematch_2v2_meta_comp_legend_xp_and_optional_camps(isolated_db):
+    """Comprehensive v6 test verifying:
+    1) Ranked MD3 counts EVERY individual game in wins/losses, weekly counter, and 2v2 MD10!
+    2) Dedicated /ranked/overview endpoint & Rematch (AI Challenge Accept/Decline + User Request).
+    3) Exact 2v2 Weapon Meta Tier List (S->D), Spear+Blasters vs Scythe+Rocket Lance synergy,
+       Exclusive 2v2 Picks, Partner Pick Requests (accept & refuse), and 'Treino de Legends (Comp)'.
+    4) Legend XP & small proficiency bonus (<=1.8), Low Stat XP from Ranked, Medium from Camps,
+       and slower/harder Weekly Training curve.
+    5) Optional Camps via Mandatory Inbox Invites (blocks advance-week until Accepted or Declined!).
+    """
+    from app.engine.meta_2v2 import (
+        WEAPON_2V2_TIER,
+        evaluate_comp_synergy,
+        legend_proficiency_bonus,
+    )
+
+    # 0. Verify exact Weapon 2v2 Meta Tier List matching user's tier list
+    assert {w for w, t in WEAPON_2V2_TIER.items() if t == "S"} == {"Blasters", "Sword", "Chakram", "Spear", "Battle Boots"}
+    assert {w for w, t in WEAPON_2V2_TIER.items() if t == "A"} == {"Gauntlets", "Hammer", "Bow", "Axe"}
+    assert {w for w, t in WEAPON_2V2_TIER.items() if t == "B"} == {"Orb", "Katars"}
+    assert {w for w, t in WEAPON_2V2_TIER.items() if t == "C"} == {"Rocket Lance", "Cannon"}
+    assert {w for w, t in WEAPON_2V2_TIER.items() if t == "D"} == {"Greatsword", "Scythe"}
+
+    # Spear + Blasters comp (Ada + Hattori) MUST crush Scythe + Rocket Lance / Greatsword comp (Artemis + Magyar)!
+    meta_god = evaluate_comp_synergy("Ada", "Hattori")
+    anti_syn = evaluate_comp_synergy("Artemis", "Magyar")
+    assert meta_god["comp_tier"] in ("S", "S+")
+    assert meta_god["meta_score"] >= 88
+    assert anti_syn["meta_score"] <= 60
+    assert meta_god["meta_score"] - anti_syn["meta_score"] >= 30
+    assert 0.0 < legend_proficiency_bonus(20) <= 1.8
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "V6Pro",
+            "region": "BRZ",
+            "main_legend": "Mordex",
+            "archetype": "All-Rounder",
+            "starting_tier": "gold",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # 1. MD3 1v1 (2-1 win) MUST count +2 wins, +1 loss, +3 daily ranked games!
+    d0 = client.get(f"/api/careers/{cid}/dashboard").json()
+    w0, l0 = d0["user"]["wins_1v1"], d0["user"]["losses_1v1"]
+    assert d0["career"]["ranked_matches_limit"] == 20
+
+    rk1 = client.post(f"/api/careers/{cid}/ranked", json={"mode": "1v1", "best_of": 3}).json()
+    sid1 = rk1["series_id"]
+    client.post(f"/api/careers/{cid}/series/{sid1}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 1, "duration_seconds": 170})
+    client.post(f"/api/careers/{cid}/series/{sid1}/record-game", json={"winner_side": 2, "map_name": "Small Brawlhalla", "stocks_remaining": 1, "duration_seconds": 180})
+    g3 = client.post(f"/api/careers/{cid}/series/{sid1}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 1, "duration_seconds": 190}).json()
+    assert g3["series_completed"] is True
+    assert g3["legend_xp"]["legend_name"] == "Mordex"
+    assert g3["legend_xp"]["xp"] >= 250  # 3 games of Legend XP!
+    assert g3["stat_gains"]["xp_added"]  # Low Stat XP awarded from Ranked!
+    assert max(g3["stat_gains"]["xp_added"].values()) < 30.0  # Ranked gives LOW stat XP!
+
+    d1 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert d1["user"]["wins_1v1"] == w0 + 2
+    assert d1["user"]["losses_1v1"] == l0 + 1
+    assert d1["career"]["ranked_matches_this_week"] == 3
+
+    # 2. MD3 2v2 (2-1 win) MUST advance MD10 by +3 games (not just +1!) AND record +2W/+1L on duo!
+    rk2 = client.post(f"/api/careers/{cid}/ranked", json={"mode": "2v2", "best_of": 3}).json()
+    sid2 = rk2["series_id"]
+    client.post(f"/api/careers/{cid}/series/{sid2}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 160})
+    client.post(f"/api/careers/{cid}/series/{sid2}/record-game", json={"winner_side": 2, "map_name": "Small Brawlhalla", "stocks_remaining": 1, "duration_seconds": 175})
+    g2_3 = client.post(f"/api/careers/{cid}/series/{sid2}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 1, "duration_seconds": 180}).json()
+    assert g2_3["series_completed"] is True
+    assert g2_3["md10_games"] == 3
+    d2 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert d2["active_duo"]["wins"] == 2
+    assert d2["active_duo"]["losses"] == 1
+    assert d2["active_duo"]["md10_games"] == 3
+    assert d2["career"]["ranked_matches_this_week"] == 6
+
+    # 3. Ranked Rematch: AI Challenge Accept AND Decline + User Request!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE series SET rematch_status = 'ai_pending', rematch_series_id = NULL WHERE id = ?", (sid1,))
+    brief_rem = client.get(f"/api/careers/{cid}/series/{sid1}").json()
+    assert brief_rem["rematch"]["ai_offered"] is True
+    acc_rem = client.post(f"/api/careers/{cid}/series/{sid1}/rematch/respond", json={"accept": True}).json()
+    assert acc_rem["accepted"] is True
+    rem_sid = acc_rem["rematch_series_id"]
+    assert rem_sid is not None
+    rem_brief = client.get(f"/api/careers/{cid}/series/{rem_sid}").json()
+    assert rem_brief["rematch"]["is_rematch"] is True
+    assert "REVANCHE" in rem_brief["series"]["round_label"]
+    # Complete the rematch 2-0 and verify ranked overview lists it!
+    client.post(f"/api/careers/{cid}/series/{rem_sid}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 140})
+    client.post(f"/api/careers/{cid}/series/{rem_sid}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 145})
+    overview = client.get(f"/api/careers/{cid}/ranked/overview").json()
+    assert overview["career"]["ranked_matches_limit"] == 20
+    assert any(r["id"] == rem_sid and r["is_rematch"] == 1 for r in overview["recent_ranked"])
+    assert len(overview["legend_xp_list"]) >= 1
+
+    # Advance 1 day so daily ranked counter resets (8/8) before testing rematch request!
+    assert client.post(f"/api/careers/{cid}/advance-day", json={"days": 1}).status_code == 200
+    # Also test user calling for rematch when status='none'
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE series SET rematch_status = 'none', rematch_series_id = NULL WHERE id = ?", (rem_sid,))
+    req_rem = client.post(f"/api/careers/{cid}/series/{rem_sid}/rematch/request")
+    assert req_rem.status_code == 200
+    assert "accepted" in req_rem.json()
+
+    # 4. Exclusive 2v2 Legend Pick, Partner Pick Request (accept & refuse), and Treino de Legends (Comp)!
+    pick_res = client.post(f"/api/careers/{cid}/duos/user-legend", json={"legend_name": "Ada"}).json()
+    assert pick_res["user_legend_2v2"] == "Ada"
+    # Verify 1v1 main legend stayed Mordex (independent of 2v2 pick!)
+    d_check = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert d_check["user"]["main_legend"] == "Mordex"
+    assert d_check["active_duo"]["user_legend_2v2"] == "Ada"
+
+    # Partner ALWAYS accepts their own main/secondary or high-synergy weapon match; refuses low-chem off-meta Magyar/Artemis
+    duo_hub = client.get(f"/api/careers/{cid}/duos").json()
+    assert len(duo_hub["weapon_tierlist"]) == 5
+    partner_main = duo_hub["active_duo"]["partner"]["main_legend"]
+    acc_p = client.post(f"/api/careers/{cid}/duos/request-partner-legend", json={"legend_name": partner_main}).json()
+    assert acc_p["accepted"] is True
+
+    # Lower chemistry & pick an unfamiliar Tier-D comp to verify partner CAN refuse deterministically
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE duos SET chemistry = 15 WHERE id = ?", (duo_hub["active_duo"]["id"],))
+    client.post(f"/api/careers/{cid}/duos/user-legend", json={"legend_name": "Mordex"})
+    ref_p = client.post(f"/api/careers/{cid}/duos/request-partner-legend", json={"legend_name": "Magyar"}).json()
+    partner_weaps = {duo_hub["active_duo"]["partner"]["weapon1"], duo_hub["active_duo"]["partner"]["weapon2"]}
+    if partner_main != "Magyar" and duo_hub["active_duo"]["partner"]["secondary_legend"] != "Magyar" and not (partner_weaps & {"Greatsword", "Hammer"}):
+        assert ref_p["accepted"] is False
+    # Restore Ada as user's exclusive 2v2 legend for Comp Training test below
+    client.post(f"/api/careers/{cid}/duos/user-legend", json={"legend_name": "Ada"})
+
+    # Train Comp 2v2 ("Treino de Legends (Comp)")
+    comp_before = client.get(f"/api/careers/{cid}/duos").json()["active_duo"]["comp"]["comp_synergy"]
+    tr_comp = client.post(f"/api/careers/{cid}/duos/train-comp")
+    assert tr_comp.status_code == 200
+    assert tr_comp.json()["new_comp_synergy"] > comp_before
+    assert tr_comp.json()["legend_xp"]["legend_name"] == "Ada"
+
+    # 5. Optional Camps via Mandatory Inbox Invites!
+    adv2 = client.post(f"/api/careers/{cid}/advance-week").json()
+    assert adv2["current_date"] == "2026-01-10"
+    assert len(adv2["tournament_invites_sent"]) == 2
+
+    # Attempting to advance WITHOUT answering invites MUST FAIL with 400!
+    blocked_adv = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1})
+    assert blocked_adv.status_code == 400
+    assert "Aceitar ou Recusar" in blocked_adv.json()["detail"]
+
+    inbox = client.get(f"/api/careers/{cid}/inbox").json()
+    inv_1v1 = next(m for m in inbox if m["category"] == "tournament_invite" and m["payload"]["mode"] == "1v1")
+    inv_2v2 = next(m for m in inbox if m["category"] == "tournament_invite" and m["payload"]["mode"] == "2v2")
+
+    # DECLINE 1v1 Camp -> runs NPC-only tournament (NO user entry!)
+    dec1 = client.post(f"/api/careers/{cid}/inbox/{inv_1v1['id']}", json={"action": "decline"}).json()
+    assert dec1["status"] == "declined"
+    t1_npc = client.get(f"/api/careers/{cid}/tournaments/{dec1['tournament_id']}").json()
+    assert t1_npc["user_entry"] is None
+    assert t1_npc["tournament"]["status"] == "completed"
+
+    # Still blocked because 2v2 invite is unanswered!
+    assert client.post(f"/api/careers/{cid}/advance-week").status_code == 400
+
+    # ACCEPT 2v2 Camp -> user enrolled -> simulate user's camp match -> earns MEDIUM Stat XP!
+    acc2 = client.post(f"/api/careers/{cid}/inbox/{inv_2v2['id']}", json={"action": "accept"}).json()
+    assert acc2["status"] == "accepted"
+    t2_detail = client.get(f"/api/careers/{cid}/tournaments/{acc2['tournament_id']}?view=my_path").json()
+    assert t2_detail["user_entry"] is not None
+    camp_sid = t2_detail["user_entry"]["active_series_id"]
+
+    # Record a 2-0 Camp win and verify Medium Stat XP (>25)
+    client.post(f"/api/careers/{cid}/series/{camp_sid}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 160})
+    camp_res = client.post(f"/api/careers/{cid}/series/{camp_sid}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 155}).json()
+    assert camp_res["series_completed"] is True
+    assert max(camp_res["stat_gains"]["xp_added"].values()) >= 25.0  # Medium Stat XP from Camp!
+
+    # Test harder weekly training in Week 2 (Mechanics gives fractional XP rather than instant +6 stats!)
+    d_pre_tr = client.get(f"/api/careers/{cid}/dashboard").json()
+    stat_sum_before = (
+        d_pre_tr["user"]["neutral"] + d_pre_tr["user"]["punish"] + d_pre_tr["user"]["edgeguard"]
+    )
+    tr_mech = client.post(f"/api/careers/{cid}/train", json={"focus": "mechanics"}).json()
+    assert "xp_added" in tr_mech["changes"]
+    d_post_tr = client.get(f"/api/careers/{cid}/dashboard").json()
+    stat_sum_after = (
+        d_post_tr["user"]["neutral"] + d_post_tr["user"]["punish"] + d_post_tr["user"]["edgeguard"]
+    )
+    assert stat_sum_after - stat_sum_before <= 3  # Slower/harder training curve!
+
+    # Finish remaining user matches in 2v2 camp so advance-week to Week 3 succeeds!
+    for _ in range(10):
+        t2_now = client.get(f"/api/careers/{cid}/tournaments/{acc2['tournament_id']}?view=my_path").json()
+        asid = t2_now["user_entry"]["active_series_id"]
+        if not asid:
+            break
+        client.post(f"/api/careers/{cid}/series/{asid}/simulate-all")
+
+    adv3 = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1})
+    assert adv3.status_code == 200
+    assert adv3.json()["current_date"] == "2026-01-11"
+
+
+def test_v7_living_world_pr_seeding_earnings_org_economy_and_editions(isolated_db):
+    """Comprehensive v7 Senior GameDev suite verifying:
+    1) Living World Simulation across Monday weekly ticks + daily micro-ticks
+    2) Power Ranking (PR) Engine & Earnings Leaderboard (NO bot_difficulty field!)
+    3) Rebalanced ORG Economy (4-player AND 12-player rosters profitable!)
+    4) Authentic Brawlhalla Circuit (NO 'Open Cups'!) with cumulative Editions across years & Kung Foot Arena!
+    """
+    from app.engine.season import get_season_schedule
+
+    # 1. Verify Official 12-Month Calendar & True Cumulative Edition Numbering across 2026 (S1) & 2027 (S2)!
+    sched_s1 = get_season_schedule(1, "BRZ")
+    sched_s2 = get_season_schedule(2, "BRZ")
+    assert len(sched_s1) >= 40
+    assert all("Open Cup" not in ev["name"] for ev in sched_s1)
+    assert any("Brawltalha #1" in ev["name"] for ev in sched_s1)
+    assert any("Brawltalha #4" in ev["name"] for ev in sched_s1)
+    assert any("Brawltalha #5" in ev["name"] for ev in sched_s2)
+    assert any("Sábrawldo #1" in ev["name"] for ev in sched_s1)
+    assert any("Sábrawldo #9" in ev["name"] for ev in sched_s2)
+    assert any("Kung Foot" in ev["name"] and ev["variant"] == "kung_foot" for ev in sched_s1)
+    assert any("Crew Battle" in ev["name"] and ev["variant"] == "crew_battle" for ev in sched_s1)
+    assert any("ORG Invitational #1" in ev["name"] and ev["tier"] == "org_cup" for ev in sched_s1)
+    assert any("BCX" in ev["name"] and "2026" in ev["name"] for ev in sched_s1)
+    assert any("BCX" in ev["name"] and "2027" in ev["name"] for ev in sched_s2)
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "V7Director",
+            "region": "BRZ",
+            "main_legend": "Ada",
+            "archetype": "All-Rounder",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # Check 52-week / 365-day career & initial PR + Earnings Leaderboard (NO bot_difficulty!)
+    dash0 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash0["career"]["max_weeks"] == 52
+    assert dash0["career"]["current_date"] == "2026-01-05"
+    assert dash0["user"]["pr_score_1v1"] > 0
+
+    rk_pr = client.get(f"/api/careers/{cid}/rankings?sort_by=pr_score_1v1&page=1&page_size=25").json()
+    assert "bot_difficulty" not in rk_pr["players_1v1"][0]
+    assert rk_pr["players_1v1"][0]["pr_score_1v1"] >= rk_pr["players_1v1"][1]["pr_score_1v1"] > 0
+
+    rk_earn = client.get(f"/api/careers/{cid}/rankings?sort_by=earnings&page=1&page_size=25").json()
+    assert rk_earn["players_1v1"][0]["earnings"] >= 50000.0
+    assert rk_earn["players_1v1"][0]["earnings"] >= rk_earn["players_1v1"][5]["earnings"]
+
+    # 2. Test Rebalanced ORG Economy: 4-player roster AND 12-player Max Roster MUST BE PROFITABLE!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET cash = 2000000, reputation = 95, fanbase = 18000 WHERE id = ?", (cid,))
+    assert client.post(
+        f"/api/careers/{cid}/org/create",
+        json={"name": "Ranked Beasts", "tag": "RB", "color_hex": "#a855f7", "region": "BRZ"},
+    ).status_code == 200
+    assert client.post(f"/api/careers/{cid}/org/upgrade", json={"pillar": "facility"}).status_code == 200  # Nv2 (cap 4)
+    assert client.post(f"/api/careers/{cid}/org/upgrade", json={"pillar": "coaching"}).status_code == 200  # Nv2
+
+    with db_mod.get_conn() as conn:
+        free_pros = conn.execute(
+            """
+            SELECT id FROM players
+            WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0
+              AND organization_id IS NULL AND overall BETWEEN 80 AND 90
+            ORDER BY overall DESC LIMIT 12
+            """,
+            (cid,),
+        ).fetchall()
+    hired_4 = 0
+    for fp in free_pros:
+        if hired_4 >= 3:
+            break
+        res_s = client.post(
+            f"/api/careers/{cid}/org/sign",
+            json={"target_player_id": fp["id"], "prize_cut_pct": 15, "weeks_total": 16},
+        ).json()
+        if res_s.get("accepted"):
+            hired_4 += 1
+    assert hired_4 == 3
+    org_dash_4 = client.get(f"/api/careers/{cid}/org").json()
+    assert org_dash_4["finances"]["merch_revenue"] > 0
+    assert org_dash_4["finances"]["projected_net"] > 0, f"4-player ORG still losing money! {org_dash_4['finances']}"
+
+    for pil in ("facility", "facility", "facility", "marketing", "marketing", "marketing", "marketing", "scouting", "scouting"):
+        assert client.post(f"/api/careers/{cid}/org/upgrade", json={"pillar": pil}).status_code == 200
+    for fp in free_pros[3:]:
+        client.post(
+            f"/api/careers/{cid}/org/sign",
+            json={"target_player_id": fp["id"], "prize_cut_pct": 15, "weeks_total": 16},
+        )
+    org_dash_12 = client.get(f"/api/careers/{cid}/org").json()
+    assert org_dash_12["finances"]["roster_cap"] == 12
+    assert org_dash_12["finances"]["roster_count"] >= 8
+    assert org_dash_12["finances"]["projected_net"] > 0, f"Large ORG losing money! {org_dash_12['finances']}"
+
+    # 3. Simulate across ~6 Mondays (~42 days) & verify Living World (ELO changes, ORG signings, PR updates!)
+    with db_mod.get_conn() as conn:
+        top_elo_snap = {
+            r["id"]: (r["elo_1v1"], r["wins_1v1"])
+            for r in conn.execute(
+                "SELECT id, elo_1v1, wins_1v1 FROM players WHERE career_id = ? AND is_user = 0 ORDER BY elo_1v1 DESC LIMIT 60",
+                (cid,),
+            ).fetchall()
+        }
+
+    total_signings = 0
+    total_sim_players = 0
+    mondays_seen = 0
+    while mondays_seen < 6:
+        inbox_now = client.get(f"/api/careers/{cid}/inbox").json()
+        for m in inbox_now:
+            if m["category"] == "tournament_invite" and m["status"] in ("unread", "read"):
+                client.post(f"/api/careers/{cid}/inbox/{m['id']}", json={"action": "decline"})
+        adv = client.post(f"/api/careers/{cid}/advance-day", json={"days": 7}).json()
+        mondays_seen += adv.get("mondays_settled", 0)
+        ws = adv.get("world_sim", {})
+        total_signings += ws.get("signings", 0)
+        total_sim_players += ws.get("players_simulated", 0)
+
+    assert total_sim_players >= 10000
+    assert total_signings >= 5
+
+    with db_mod.get_conn() as conn:
+        changed_top = 0
+        for pid, (old_elo, old_w) in top_elo_snap.items():
+            cur = conn.execute("SELECT elo_1v1, wins_1v1 FROM players WHERE id = ?", (pid,)).fetchone()
+            if cur["elo_1v1"] != old_elo or cur["wins_1v1"] != old_w:
+                changed_top += 1
+        assert changed_top >= 45
+
+        # 4. Verify PR-Based Seeding on Spring Championship '26 — 1v1 (2026-04-25)!
+        uid = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (cid,)).fetchone()[0]
+        conn.execute(
+            "UPDATE players SET pr_recent_1v1 = 3500.0, circuit_points_1v1 = 2200, titles_1v1 = 5, elo_1v1 = 1900 WHERE id = ?",
+            (uid,),
+        )
+        conn.execute("UPDATE inbox_messages SET status = 'declined' WHERE career_id = ? AND category = 'tournament_invite'", (cid,))
+        conn.execute("UPDATE careers SET career_date = '2026-04-19' WHERE id = ?", (cid,))
+
+    # Cross Monday Apr 20 (recalculates PR!) -> stop on Sat Apr 25 (Spring Championship '26 — 1v1!)
+    adv_win = client.post(f"/api/careers/{cid}/advance-day", json={"skip_to_event": True}).json()
+    assert adv_win["current_date"] == "2026-04-25"
+    assert any("Spring Championship '26" in inv["name"] for inv in adv_win["tournament_invites_sent"])
+
+    tids_win = _accept_week_camp_invites(client, cid)
+    t_win = client.get(f"/api/careers/{cid}/tournaments/{tids_win[0]}?view=my_path").json()
+    assert t_win["user_entry"]["seed"] == 1  # Dominant PR beats low 1900 ELO!
+
+    # 5. Jump to Eternal Sports Kung Foot Championship 2026 (2026-06-27 — 2v2 ONLY, Kung Foot Arena, NO Map Striking!)
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE series SET status = 'completed' WHERE career_id = ? AND tournament_id IS NOT NULL", (cid,))
+        conn.execute("UPDATE tournaments SET status = 'completed' WHERE career_id = ?", (cid,))
+        conn.execute("UPDATE careers SET career_date = '2026-06-25' WHERE id = ?", (cid,))
+    adv_kf = client.post(f"/api/careers/{cid}/advance-day", json={"skip_to_event": True}).json()
+    assert adv_kf["current_date"] == "2026-06-27"
+    assert len(adv_kf["tournament_invites_sent"]) == 1
+    assert "Kung Foot" in adv_kf["tournament_invites_sent"][0]["name"]
+    assert adv_kf["tournament_invites_sent"][0]["mode"] == "2v2"
+
+    kf_tids = _accept_week_camp_invites(client, cid)
+    kf_detail = client.get(f"/api/careers/{cid}/tournaments/{kf_tids[0]}?view=my_path").json()
+    kf_sid = kf_detail["user_entry"]["active_series_id"]
+    kf_brief = client.get(f"/api/careers/{cid}/series/{kf_sid}").json()
+    assert kf_brief["map_strike"] is None
+    assert kf_brief["room_setup"]["suggested_map"] == "Kung Foot Arena"
+    assert kf_brief["room_setup"]["game_mode_variant"] == "kung_foot"
+
+
+def test_v8_daily_calendar_real_2026_dates_skip_to_event_and_monday_settlement(isolated_db):
+    """Comprehensive v8 Daily Calendar & Official 2026 Year-in-a-Glance suite verifying:
+    1) Morgwyn official portrait asset (`morgwyn.webp`) + exact real 2026 dates from YiaG & Brawltools API
+    2) GET /calendar?year=2026&month=2 returns authentic monthly grid + Winter '26 1v1 (Feb 21) & 2v2 (Feb 28)
+    3) POST /advance-day: 1-day step (no Monday settlement on Tuesday), skip_to_event stops on exact Camp date,
+       target_date crosses Mondays (settling weekly economy) & stops on Eternal Sports Brawlball (Jan 24, Brawlball Arena!)
+    4) Year rollover Dec 30, 2026 -> Jan 2, 2027 increments Season 1 -> 2, resets circuit points, rolls cumulative editions!
+    5) Non-destructive legacy save migration (season=3, week=1, current_date='') -> 2028-01-03 Monday!
+    """
+    from app.engine.calendar import resolve_year_events
+
+    # 1. Verify Morgwyn portrait + exact official 2026 dates
+    assert get_legend_info("Morgwyn").portrait_file == "morgwyn.webp"
+    evs_2026 = {e["event_key"]: e for e in resolve_year_events(2026, "BRZ")}
+    assert evs_2026["sabrawldo_1"]["date"] == "2026-01-10"
+    assert evs_2026["brawlball_26"]["date"] == "2026-01-24"
+    assert evs_2026["winter_1v1"]["date"] == "2026-02-21"
+    assert evs_2026["winter_2v2"]["date"] == "2026-02-28"
+    assert evs_2026["triples_26"]["date"] == "2026-03-28"
+    assert evs_2026["spring_1v1"]["date"] == "2026-04-25"
+    assert evs_2026["spring_2v2"]["date"] == "2026-05-02"
+    assert evs_2026["midseason_2v2"]["date"] == "2026-06-12"
+    assert evs_2026["midseason_1v1"]["date"] == "2026-06-13"
+    assert evs_2026["kungfoot_26"]["date"] == "2026-06-27"
+    assert evs_2026["summer_1v1"]["date"] == "2026-07-18"
+    assert evs_2026["summer_2v2"]["date"] == "2026-07-25"
+    assert evs_2026["crews_26"]["date"] == "2026-08-29"
+    assert evs_2026["autumn_1v1"]["date"] == "2026-09-19"
+    assert evs_2026["autumn_2v2"]["date"] == "2026-09-26"
+    assert evs_2026["bcx_2v2"]["date"] == "2026-11-13"
+    assert evs_2026["bcx_1v1"]["date"] == "2026-11-14"
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "CalendarPro",
+            "region": "BRZ",
+            "main_legend": "Morgwyn",
+            "archetype": "All-Rounder",
+            "starting_tier": "platinum",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # 2. Verify GET /calendar for February 2026
+    cal_feb = client.get(f"/api/careers/{cid}/calendar?year=2026&month=2").json()
+    assert cal_feb["current_date"] == "2026-01-05"
+    assert cal_feb["view_month"] == 2
+    assert cal_feb["view_month_name"] == "Fevereiro"
+    assert len(cal_feb["months_summary"]) == 12
+    assert len(cal_feb["days"]) in (35, 42)
+    feb21 = next(d for d in cal_feb["days"] if d["date"] == "2026-02-21")
+    feb28 = next(d for d in cal_feb["days"] if d["date"] == "2026-02-28")
+    assert any("Winter Championship '26 — 1v1" in e["name"] for e in feb21["events"])
+    assert any("Winter Championship '26 — 2v2" in e["name"] for e in feb28["events"])
+
+    # 3. Daily training + Advance 1 day (Mon Jan 5 -> Tue Jan 6: 0 Mondays settled, daily training resets!)
+    assert client.post(f"/api/careers/{cid}/train", json={"focus": "mechanics"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/train", json={"focus": "rest"}).status_code == 400  # Already trained today!
+    d1 = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1}).json()
+    assert d1["current_date"] == "2026-01-06"
+    assert d1["days_advanced"] == 1
+    assert d1["mondays_settled"] == 0
+    assert client.post(f"/api/careers/{cid}/train", json={"focus": "vod_review"}).status_code == 200  # Unlocked next day!
+
+    # 4. skip_to_event jumps straight from Tue Jan 6 -> Sat Jan 10 (Sábrawldo #1) and sends 2 invites!
+    sk1 = client.post(f"/api/careers/{cid}/advance-day", json={"skip_to_event": True}).json()
+    assert sk1["current_date"] == "2026-01-10"
+    assert sk1["days_advanced"] == 4
+    assert sk1["stopped_reason"] == "tournament_invite"
+    assert len(sk1["tournament_invites_sent"]) == 2
+    # Decline both invites so we can simulate target_date -> Jan 24 (Eternal Sports Brawlball!)
+    for m in client.get(f"/api/careers/{cid}/inbox").json():
+        if m["category"] == "tournament_invite" and m["status"] in ("unread", "read"):
+            client.post(f"/api/careers/{cid}/inbox/{m['id']}", json={"action": "decline"})
+
+    # 5. target_date="2026-01-24" crosses TWO Mondays (Jan 12 & Jan 19) and lands on Brawlball!
+    bb_adv = client.post(f"/api/careers/{cid}/advance-day", json={"target_date": "2026-01-24"}).json()
+    assert bb_adv["current_date"] == "2026-01-24"
+    assert bb_adv["mondays_settled"] == 2
+    assert len(bb_adv["tournament_invites_sent"]) == 1
+    assert "Brawlball" in bb_adv["tournament_invites_sent"][0]["name"]
+
+    bb_tids = _accept_week_camp_invites(client, cid)
+    bb_detail = client.get(f"/api/careers/{cid}/tournaments/{bb_tids[0]}?view=my_path").json()
+    bb_brief = client.get(f"/api/careers/{cid}/series/{bb_detail['user_entry']['active_series_id']}").json()
+    assert bb_brief["map_strike"] is None
+    assert bb_brief["room_setup"]["suggested_map"] == "Brawlball Arena"
+    assert bb_brief["room_setup"]["game_mode_variant"] == "brawlball"
+
+    # 6. Year Rollover: Dec 30, 2026 -> Jan 2, 2027 increments Season 1 -> 2 & resets circuit points!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE series SET status = 'completed' WHERE career_id = ? AND tournament_id IS NOT NULL", (cid,))
+        conn.execute("UPDATE tournaments SET status = 'completed' WHERE career_id = ?", (cid,))
+        conn.execute("UPDATE players SET circuit_points_1v1 = 950 WHERE career_id = ?", (cid,))
+        conn.execute("UPDATE careers SET career_date = '2026-12-30' WHERE id = ?", (cid,))
+    roll = client.post(f"/api/careers/{cid}/advance-day", json={"days": 3}).json()
+    assert roll["current_date"] == "2027-01-02"
+    assert roll["season"] == 2
+    assert roll["season_rolled"] is True
+    dash_2027 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_2027["user"]["circuit_points_1v1"] == 0
+
+    # 7. Legacy Save Migration Check (simulating Flappp at Season 3, Week 1 with empty career_date -> 2028-01-03!)
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET season = 3, week = 1, career_date = '' WHERE id = ?", (cid,))
+        db_mod._run_migrations(conn)
+        migrated_date = conn.execute("SELECT career_date FROM careers WHERE id = ?", (cid,)).fetchone()[0]
+    assert migrated_date == "2028-01-03"
+
+
+def test_v9_dedup_levels_gold_name_major_badges_brawlchemist_and_org_colors(isolated_db):
+    """Comprehensive v9 suite verifying:
+    1) Anti-clone & anti-impersonator guards (ZERO cross-server dupes, merged alt-nicks, honest Shira=89 EU-only!)
+    2) Real Account/Legend Levels + Lv.100 Golden Name ('nomezinho dourado') for BOTH NPCs AND User!
+    3) Historical & live-awarded BCX / Midseason 1v1 & 2v2 Champion Badges!
+    4) Dynamic Brawlchemist 2v2 Weapon Meta + Pro Pick adaptation!
+    5) Expanded ORG Custom Color picker (create + live PATCH /org/color)!
+    """
+    from app.data.legends import hero_id_to_legend_name
+    from app.data.pr_2026 import match_pr_profile
+    from app.data.pro_enrichment import deduplicate_and_enrich_master_data, sanitize_player_name
+    from app.engine.meta_2v2 import award_legend_xp, xp_required_for_level
+
+    # 1. Verify exact official Brawlhalla API legend_id mapping (42=Kaya, 63=Tezca, 65=Imugi, 73=Morgwyn)
+    assert hero_id_to_legend_name(41) == "Isaiah"
+    assert hero_id_to_legend_name(42) == "Kaya"
+    assert hero_id_to_legend_name(17) == "Red Raptor"
+    assert hero_id_to_legend_name(63) == "Tezca"
+    assert hero_id_to_legend_name(65) == "Imugi"
+    assert hero_id_to_legend_name(73) == "Morgwyn"
+
+    # 2. Verify strict anti-impersonator & anti-clone profile matching
+    assert match_pr_profile("BBBalloonBoy", region="SAF", brawlhalla_id=137569915, rating=1581) is None
+    assert match_pr_profile("SNS | Godly", region="SAF", brawlhalla_id=109391806, rating=1778) is None
+    assert match_pr_profile("shira", region="BRZ", brawlhalla_id=137998072, rating=2033) is None
+    assert match_pr_profile("ACNO", region="MENA", brawlhalla_id=43654346, rating=2359) is None
+    assert match_pr_profile("aufrecht melcher", region="BRZ", brawlhalla_id=8851646, rating=2750).canonical_name == "Kyna"
+    assert match_pr_profile("agamemnon", region="BRZ", brawlhalla_id=78140092, rating=2620).canonical_name == "V3M_T4NQUIL0"
+    shira_eu = match_pr_profile("IRIS | Shira", region="EU", rating=2800)
+    assert shira_eu is not None and shira_eu.overall == 89 and shira_eu.region == "EU"
+
+    # 3. Verify deduplicate_and_enrich_master_data collapses cross-server dupes, alt-nicks, smurfs & blank names!
+    assert sanitize_player_name("๋", 12345) == "Brawler_12345"
+    assert sanitize_player_name("yüz", 5989758) == "yüz"
+    mock_players = [
+        {"brawlhalla_id": 8851646, "name": "aufrecht melcher", "region": "BRZ", "rating": 2790, "peak_rating": 2800, "wins": 180, "losses": 60, "tier": "Valhallan", "region_rank": 3, "overall": 88, "potential": 90, "main_legend": "Teros"},
+        {"brawlhalla_id": 8851646, "name": "aufrecht melcher", "region": "US-E", "rating": 2400, "peak_rating": 2450, "wins": 40, "losses": 20, "tier": "Diamond", "region_rank": 50, "overall": 82, "potential": 85, "main_legend": "Teros"},
+        {"brawlhalla_id": None, "name": "Kyna", "region": "BRZ", "rating": 2900, "peak_rating": 2950, "wins": 115, "losses": 24, "tier": "Valhallan", "region_rank": 4, "overall": 94, "potential": 96, "main_legend": "Teros"},
+        {"brawlhalla_id": 75425365, "name": "IRIS | Manji", "region": "BRZ", "rating": 2633, "peak_rating": 2700, "wins": 220, "losses": 150, "tier": "Valhallan", "region_rank": 9, "overall": 92, "potential": 92, "main_legend": "Mordex"},
+        {"brawlhalla_id": 17136381, "name": "Legion | M4nji", "region": "BRZ", "rating": 2710, "peak_rating": 2760, "wins": 190, "losses": 120, "tier": "Valhallan", "region_rank": 10, "overall": 93, "potential": 93, "main_legend": "Mordex"},
+        {"brawlhalla_id": 137569915, "name": "BBBalloonBoy", "region": "SAF", "rating": 1581, "peak_rating": 1632, "wins": 35, "losses": 33, "tier": "Gold 4", "region_rank": 900, "overall": 99, "potential": 99, "main_legend": "Diana"},
+        {"brawlhalla_id": 9999991, "name": "๋", "region": "US-E", "rating": 2400, "peak_rating": 2420, "wins": 110, "losses": 80, "tier": "Valhallan", "region_rank": 40, "overall": 82, "potential": 85, "main_legend": "Wu Shang"},
+    ]
+    mock_teams = [
+        {"region": "BRZ", "p1_id": 17136381, "p1_name": "Legion | M4nji", "p2_id": 8851646, "p2_name": "aufrecht melcher", "rating": 2750, "peak_rating": 2800, "wins": 100, "losses": 40, "tier": "Valhallan"},
+    ]
+    mock_levels = {
+        "8851646": {"account_level": 100, "main_legend": "Teros", "main_legend_level": 100, "secondary_legend": "Bödvar", "secondary_legend_level": 100, "lv100_legends": ["Teros", "Bödvar"], "legend_levels": {"Teros": 100, "Ada": 36}},
+        "75425365": {"account_level": 100, "main_legend": "Ulgrim", "main_legend_level": 100, "secondary_legend": "Jaeyun", "secondary_legend_level": 100, "lv100_legends": ["Ulgrim", "Jaeyun"], "legend_levels": {"Ulgrim": 100}},
+    }
+    clean_p, clean_t, st = deduplicate_and_enrich_master_data(mock_players, mock_teams, bt_cache={}, levels_cache=mock_levels)
+    bhs = [p["brawlhalla_id"] for p in clean_p if p.get("brawlhalla_id") is not None]
+    assert len(bhs) == len(set(bhs))  # ZERO duplicate brawlhalla_id!
+    kynas = [p for p in clean_p if p["name"] == "Kyna"]
+    assert len(kynas) == 1
+    assert kynas[0]["main_legend"] == "Ada" and kynas[0]["main_legend_level"] == 36
+    assert kynas[0]["bcx_titles_2v2"] == 1 and kynas[0]["midseason_titles_1v1"] == 1 and kynas[0]["midseason_titles_2v2"] == 2
+    manjis = [p for p in clean_p if "m4nji" in p["name"].lower() or "manji" in p["name"].lower()]
+    assert len(manjis) == 1 and manjis[0]["brawlhalla_id"] == 75425365
+    saf_imp = next(p for p in clean_p if p.get("brawlhalla_id") == 137569915)
+    assert saf_imp["overall"] <= 68  # Impersonator strictly demoted!
+    blank_fixed = next(p for p in clean_p if p.get("brawlhalla_id") == 9999991)
+    assert blank_fixed["name"] == "Brawler_9999991"
+    assert clean_t[0]["p1_name"] == "M4nji" and clean_t[0]["p2_name"] == "Kyna"
+
+    # 4. API End-to-End Test: Golden Name Lv.100 (User & NPC), BCX/Midseason Badges, Brawlchemist Meta & ORG Colors!
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "V9Legend",
+            "region": "BRZ",
+            "main_legend": "Scarlet",
+            "archetype": "All-Rounder",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # Rankings exposes account_level, main_legend_level, is_gold_name & champion_badges!
+    rk = client.get(f"/api/careers/{cid}/rankings?sort_by=overall&page=1&page_size=25").json()
+    top_row = rk["players_1v1"][0]
+    assert "account_level" in top_row and "main_legend_level" in top_row and "is_gold_name" in top_row
+    assert "champion_badges" in top_row
+    assert any(
+        (p["champion_badges"]["bcx_1v1"] + p["champion_badges"]["bcx_2v2"] + p["champion_badges"]["midseason_1v1"] + p["champion_badges"]["midseason_2v2"]) > 0
+        for p in rk["players_1v1"]
+    )
+    # 2v2 Rankings also includes gold name & champion badges on p1 & p2!
+    assert "p1_is_gold_name" in rk["duos_2v2"][0] and "p1_champion_badges" in rk["duos_2v2"][0]
+
+    # User levels Scarlet to Lv. 100 -> IMMEDIATELY unlocks Golden Name across Dashboard, Ranked, Rankings & Matchday VS!
+    with db_mod.get_conn() as conn:
+        uid = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (cid,)).fetchone()[0]
+        xp_res = award_legend_xp(conn, cid, uid, "Scarlet", xp_gain=xp_required_for_level(100) + 50, count_game=True, won=True)
+        assert xp_res["level"] == 100 and xp_res["is_gold_name"] is True
+        # Also simulate winning a BCX 1v1 & Midseason 2v2 badge directly on user
+        conn.execute("UPDATE players SET bcx_titles_1v1 = 1, midseason_titles_2v2 = 1 WHERE id = ?", (uid,))
+
+    dash = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash["user"]["is_gold_name"] is True
+    assert dash["user"]["main_legend_level"] == 100
+    assert dash["user"]["champion_badges"]["bcx_1v1"] == 1
+    assert dash["user"]["champion_badges"]["midseason_2v2"] == 1
+
+    # Start Ranked 1v1 match and confirm Matchday VS returns User's Golden Name + Champion Badges!
+    sid = client.post(f"/api/careers/{cid}/ranked", json={"mode": "1v1", "best_of": 1}).json()["series_id"]
+    brief = client.get(f"/api/careers/{cid}/series/{sid}").json()
+    user_fighter = next(p for p in brief["side1"]["players"] + brief["side2"]["players"] if p["is_user"])
+    assert user_fighter["is_gold_name"] is True
+    assert user_fighter["main_legend_level"] == 100
+    assert user_fighter["champion_badges"]["bcx_1v1"] == 1
+
+    # Dynamic Brawlchemist 2v2 Meta sync endpoint + weapons_detail!
+    duo_hub = client.get(f"/api/careers/{cid}/duos").json()
+    assert len(duo_hub["weapon_tierlist"]) == 5
+    assert "weapons_detail" in duo_hub["weapon_tierlist"][0]
+    assert len(duo_hub["top_meta_legends"]) >= 5
+    sync_meta = client.post(f"/api/careers/{cid}/meta/refresh-brawlchemist")
+    assert sync_meta.status_code == 200
+    assert sync_meta.json()["ok"] is True
+    assert sync_meta.json()["pros_shifted"] >= 1
+
+    # Expanded ORG Colors: create ORG + live PATCH /org/color + invalid hex rejection!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET cash = 200000 WHERE id = ?", (cid,))
+    assert client.post(
+        f"/api/careers/{cid}/org/create",
+        json={"name": "Valhalla Prime", "tag": "VHP", "color_hex": "#14b8a6", "region": "BRZ"},
+    ).status_code == 200
+    patch_ok = client.patch(f"/api/careers/{cid}/org/color", json={"color_hex": "#ec4899"})
+    assert patch_ok.status_code == 200 and patch_ok.json()["color_hex"] == "#ec4899"
+    assert client.patch(f"/api/careers/{cid}/org/color", json={"color_hex": "invalid"}).status_code == 400
+    org_after = client.get(f"/api/careers/{cid}/org").json()
+    assert org_after["org"]["color_hex"] == "#ec4899"
+
+
+def test_v10_orgs_increased_recent_mains_and_smurf_filter(isolated_db):
+    """
+    Verifies EVERY v10 requirement end-to-end:
+      1) Anti-Smurf/Bot filter (<Lv.40 in Top 500 like 'i think' excluded; protects high-games vets & verified PR pros).
+      2) Recent 2026 Mains applied on master dataset (yüz=Ember, lores=Ada, Kyna=Ada, V3M=Petra, Wess=Priya).
+      3) ORGs Increased: Per-player ROI, Live Position Tracking, Camp Enrollment verification & toggle,
+         Individual Goals (Camp Top + Monthly ELO), Dynamic Potential growth, Expiring Contract Inbox Email + Renewal,
+         Main Change Requests (1v1 & 2v2), ORG Duo Trials ('trial' -> Camp -> 'official'), and Organic Same-ORG Duos!
+    """
+    from app.data.pro_enrichment import is_suspected_bot_or_smurf
+    from app.engine.season import launch_single_tournament
+    from app.engine.world_sim import _simulate_same_org_duo_formation
+    import json
+    import random
+
+    # 1. Anti-Smurf/Bot Filter Unit Assertions
+    assert is_suspected_bot_or_smurf(
+        "i think", 2421, 55, {"raw_account_level": 6, "total_games": 143}, is_verified_pr=False
+    ) is True
+    assert is_suspected_bot_or_smurf(
+        "XVISmurf8683", 2150, 220, {"raw_account_level": 18, "total_games": 310}, is_verified_pr=False
+    ) is True
+    # Protect cross-progression veterans with thousands of games!
+    assert is_suspected_bot_or_smurf(
+        "Ahmet_", 2650, 12, {"raw_account_level": 16, "total_games": 54781}, is_verified_pr=False
+    ) is False
+    # Protect verified PR pros regardless of alt account level
+    assert is_suspected_bot_or_smurf(
+        "Kyna", 2800, 4, {"raw_account_level": 20, "total_games": 200}, is_verified_pr=True
+    ) is False
+
+    # 2. Verify master_rankings.json has Recent 2026 Mains & 'i think' excluded!
+    master_p = json.loads((Path(__file__).resolve().parents[2] / "data" / "master_rankings.json").read_text(encoding="utf-8"))
+    by_bh = {p.get("brawlhalla_id"): p for p in master_p["players"]}
+    assert 133116115 not in by_bh  # 'i think' Lv.6 smurf excluded!
+    assert by_bh[5989758]["main_legend"] == "Ember"   # yüz -> Ember
+    assert by_bh[9144432]["main_legend"] == "Ada"     # lores -> Ada
+    assert by_bh[8851646]["main_legend"] == "Ada"     # Kyna -> Ada
+    assert by_bh[2277541]["main_legend"] == "Priya"   # Wess -> Priya
+    assert by_bh[78140092]["main_legend"] == "Petra"  # V3M_T4NQUIL0 -> Petra
+
+    # 3. Full API E2E for ORGs Increased
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "OrgBossV10",
+            "region": "BRZ",
+            "main_legend": "Ada",
+            "archetype": "All-Rounder",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # Fund career & create ORG + upgrade Facility & Coaching for room/acceptance
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET cash = 500000 WHERE id = ?", (cid,))
+    assert client.post(
+        f"/api/careers/{cid}/org/create",
+        json={"name": "Apex Valhalla", "tag": "AVH", "color_hex": "#ffd700", "region": "BRZ"},
+    ).status_code == 200
+    assert client.post(f"/api/careers/{cid}/org/upgrade", json={"pillar": "facility"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/org/upgrade", json={"pillar": "coaching"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/org/upgrade", json={"pillar": "coaching"}).status_code == 200
+
+    # Pick 2 signable BRZ prospects (OVR 76-84) so signing succeeds reliably & Dynamic Potential applies!
+    with db_mod.get_conn() as conn:
+        org_id = conn.execute("SELECT id FROM organizations WHERE career_id = ? AND is_user_owned = 1", (cid,)).fetchone()[0]
+        conn.execute("UPDATE organizations SET prestige = 82 WHERE id = ?", (org_id,))
+        prospects = conn.execute(
+            """
+            SELECT id, name, main_legend, overall, potential, elo_1v1
+            FROM players
+            WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0
+              AND organization_id IS NULL AND region = 'BRZ' AND overall BETWEEN 74 AND 83
+            ORDER BY overall DESC LIMIT 2
+            """,
+            (cid,),
+        ).fetchall()
+        assert len(prospects) == 2
+        p_a, p_b = dict(prospects[0]), dict(prospects[1])
+
+    s1 = client.post(f"/api/careers/{cid}/org/sign", json={"target_player_id": p_a["id"], "prize_cut_pct": 15, "weeks_total": 12}).json()
+    s2 = client.post(f"/api/careers/{cid}/org/sign", json={"target_player_id": p_b["id"], "prize_cut_pct": 15, "weeks_total": 12}).json()
+    assert s1["accepted"] is True and s2["accepted"] is True
+
+    # Check Dashboard ROI, Live Positions, Camp Enrollment & Next Camp!
+    org_dash = client.get(f"/api/careers/{cid}/org").json()
+    assert "total_roster_roi" in org_dash and org_dash["total_roster_roi"]["cost"] > 0
+    assert org_dash["next_upcoming_camp"] is not None
+    ra = next(x for x in org_dash["roster"] if x["id"] == p_a["id"])
+    rb = next(x for x in org_dash["roster"] if x["id"] == p_b["id"])
+    assert ra["regional_rank_1v1"] >= 1 and ra["global_rank_1v1"] >= 1 and ra["pr_rank_region_1v1"] >= 1
+    assert ra["org_cost_paid"] > 0 and ra["camp_auto_enroll"] is True
+
+    # Toggle Camp Enrollment: REST p_a (camp_auto_enroll=False), keep p_b ENROLLED -> run 1v1 Camp!
+    tog = client.post(f"/api/careers/{cid}/org/camp-enrollment", json={"target_player_id": p_a["id"], "enrolled": False})
+    assert tog.status_code == 200 and tog.json()["camp_auto_enroll"] is False
+
+    with db_mod.get_conn() as conn:
+        tid_1v1 = launch_single_tournament(conn, cid, mode="1v1", include_user=False, event_date="2026-01-10")
+        entry_pids = {
+            r[0]
+            for r in conn.execute("SELECT player_id FROM tournament_entries WHERE tournament_id = ?", (tid_1v1,)).fetchall()
+        }
+        assert p_a["id"] not in entry_pids  # Rested ORG player strictly excluded!
+        assert p_b["id"] in entry_pids      # Enrolled ORG player included!
+        camp_logs_b = conn.execute(
+            "SELECT * FROM org_player_camp_results WHERE career_id = ? AND player_id = ?", (cid, p_b["id"])
+        ).fetchall()
+        assert len(camp_logs_b) >= 1        # Camp placement & ORG cut tracked!
+
+    # Re-enroll p_a for 2v2 trial below!
+    assert client.post(f"/api/careers/{cid}/org/camp-enrollment", json={"target_player_id": p_a["id"], "enrolled": True}).status_code == 200
+
+    # Set Individual Goals (camp_top + monthly_elo) & verify Monthly ELO Goal Achievement + Dynamic Potential!
+    g_camp = client.post(f"/api/careers/{cid}/org/goals", json={"target_player_id": p_b["id"], "goal_type": "camp_top", "target_value": 16})
+    g_elo = client.post(f"/api/careers/{cid}/org/goals", json={"target_player_id": p_a["id"], "goal_type": "monthly_elo", "target_value": 1500})
+    assert g_camp.status_code == 200 and g_elo.status_code == 200
+
+    # Request Main Change (1v1 & 2v2): use p_a's own main / shared weapon legend so acceptance is deterministic!
+    with db_mod.get_conn() as conn:
+        pa_row = conn.execute("SELECT main_legend, weapon1, weapon2, potential FROM players WHERE id = ?", (p_a["id"],)).fetchone()
+        pot_before = int(pa_row["potential"])
+        # Also set p_a contract to 3 weeks remaining so Monday settlement fires Expiring Contract Email!
+        conn.execute(
+            "UPDATE contracts SET weeks_remaining = 3, renewal_alert_sent = 0 WHERE career_id = ? AND player_id = ? AND status = 'active'",
+            (cid, p_a["id"]),
+        )
+    mc1 = client.post(f"/api/careers/{cid}/org/request-main", json={"target_player_id": p_a["id"], "mode": "1v1", "requested_legend": pa_row["main_legend"]}).json()
+    assert mc1["accepted"] is True
+    mc2 = client.post(f"/api/careers/{cid}/org/request-main", json={"target_player_id": p_a["id"], "mode": "2v2", "requested_legend": pa_row["main_legend"]}).json()
+    assert mc2["accepted"] is True
+
+    # Advance to Monday (2026-01-12) so weekly ORG tick runs:
+    #   - Evaluates monthly_elo goal -> achieved + Dynamic Potential +1!
+    #   - Sends Expiring Contract Email (category = 'org_contract_expiring')!
+    #   - Credits per-player weekly merch ROI!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET career_date = '2026-01-11' WHERE id = ?", (cid,))
+    adv_mon = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1})
+    assert adv_mon.status_code == 200
+
+    inbox = client.get(f"/api/careers/{cid}/inbox").json()
+    exp_msg = next((m for m in inbox if m["category"] == "org_contract_expiring" and m["payload"].get("player_id") == p_a["id"]), None)
+    assert exp_msg is not None
+
+    # Renew contract directly from the Inbox email!
+    ren_inbox = client.post(f"/api/careers/{cid}/inbox/{exp_msg['id']}", json={"action": "accept"}).json()
+    assert ren_inbox["status"] == "accepted" and ren_inbox["new_weeks_remaining"] >= 16
+
+    # Also test direct POST /org/renew endpoint on p_b!
+    ren_direct = client.post(f"/api/careers/{cid}/org/renew", json={"target_player_id": p_b["id"], "weeks_total": 12, "prize_cut_pct": 15}).json()
+    assert ren_direct["accepted"] is True and ren_direct["new_weeks_remaining"] >= 20
+
+    # Verify Dynamic Potential + Goal Achievement + Weekly Merch ROI on p_a!
+    org_dash2 = client.get(f"/api/careers/{cid}/org").json()
+    ra2 = next(x for x in org_dash2["roster"] if x["id"] == p_a["id"])
+    assert ra2["potential"] >= pot_before + 1
+    assert ra2["potential_growth_org"] >= 1
+    assert ra2["org_revenue_generated"] > 0
+    assert any(g["goal_type"] == "monthly_elo" and g["status"] == "achieved" for g in ra2["goals"])
+
+    # ORG Duo Trial ('EM TESTE' -> MUST stay 'trial' before playing 1 Camp even if ELO target met -> plays 2v2 Camp -> graduates to 'DUO OFICIAL'!)
+    tr_res = client.post(
+        f"/api/careers/{cid}/org/duo-trials",
+        json={"player1_id": p_a["id"], "player2_id": p_b["id"], "goal_type": "elo", "goal_target": 1600},
+    ).json()
+    assert tr_res["accepted"] is True
+    trial_id = tr_res["trial_id"]
+    duo_id = tr_res["duo_id"]
+
+    with db_mod.get_conn() as conn:
+        d_state = conn.execute("SELECT trial_status FROM duos WHERE id = ?", (duo_id,)).fetchone()
+        assert d_state["trial_status"] == "trial"
+        # Launch 2v2 Camp -> trial duo prioritized into bracket -> plays 1st Camp -> hits ELO >= 1600 + >=1 Camp -> GRADUATES TO OFFICIAL!
+        tid_2v2 = launch_single_tournament(conn, cid, mode="2v2", include_user=False, event_date="2026-01-10")
+        assert tid_2v2 is not None
+        tr_after = conn.execute("SELECT status, camps_played, best_camp_placement FROM org_duo_trials WHERE id = ?", (trial_id,)).fetchone()
+        assert tr_after["camps_played"] >= 1
+        assert tr_after["best_camp_placement"] is not None
+        assert tr_after["status"] == "official"
+        d_after = conn.execute("SELECT trial_status, chemistry FROM duos WHERE id = ?", (duo_id,)).fetchone()
+        assert d_after["trial_status"] == "official"
+        assert d_after["chemistry"] >= 80
+
+    # Verify organic Same-ORG Duo Formation works in world_sim!
+    with db_mod.get_conn() as conn:
+        formed = _simulate_same_org_duo_formation(
+            conn, cid, season=1, week=3, rng=random.Random(42), now="2026-01-19T12:00:00", event_date="2026-01-19"
+        )
+        assert formed >= 1
+
+
+def test_v11_box_score_reset_spam_multi_duo_profiles_titles_friends_and_updater(isolated_db, tmp_path, monkeypatch):
+    """
+    Verifies all v11 features end-to-end:
+      1. Simulated match Box Score (DMG Dealt/Taken + KOs/falls consistent with result & stocks in 1v1 and 2v2, summed across series)
+      2. Semi-Annual Ranked Soft Reset (Jun 16 Post-Midseason & Nov 18 Post-BCX): ~60% ELO loss above 1000 + fresh MD10 (1v1 & 2v2)
+      3. Raised daily Ranked limit (20) + Spammar Ranked batch simulator returning full match list
+      4. Multi-duo Ranked 2v2 with completely separate Team ELOs + real MD10 starting at 1500 + Individual 2v2 ELO strictly shown ONLY post-match!
+      5. Player Profiles for User & ALL NPCs, Trophies, Official Titles ONLY from Official Camps (NOT community cups!), and Equip Title
+      6. FACEIT-Style Friends System (Online/Offline, +12 chemistry boost, 1-click Play 2v2)
+      7. Save-Safe Auto-Updater (WAL-safe backup, semver check, config persistence)
+    """
+    import app.updater as updater_mod
+    from app.engine.profiles import award_official_titles_for_tournament, build_official_title_spec
+    from app.updater import is_newer_version
+
+    monkeypatch.setattr(updater_mod, "DB_PATH", isolated_db)
+    monkeypatch.setattr(updater_mod, "BACKUPS_DIR", tmp_path / "backups")
+    monkeypatch.setattr(updater_mod, "BASE_DIR", tmp_path)
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "V11Champion",
+            "region": "BRZ",
+            "main_legend": "Ada",
+            "archetype": "Rushdown",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # 1. Verify Individual 2v2 ELO is STRICTLY HIDDEN in dashboard, rankings, and profile!
+    dash0 = client.get(f"/api/careers/{cid}/dashboard").json()
+    uid = dash0["user"]["id"]
+    assert "elo_2v2_individual" not in dash0["user"]
+    assert dash0["career"]["ranked_matches_limit"] == 20
+    assert dash0["career"]["next_ranked_reset"] is not None
+
+    rk_list = client.get(f"/api/careers/{cid}/rankings", params={"region": "BRZ", "page_size": 10}).json()
+    assert len(rk_list["players_1v1"]) >= 5
+    for p in rk_list["players_1v1"]:
+        assert "elo_2v2_individual" not in p
+
+    # 2. Simulated 1v1 MD3 Box Score: DMG conservation + KOs matching stocks!
+    s1_res = client.post(f"/api/careers/{cid}/ranked", json={"mode": "1v1", "best_of": 3}).json()
+    sid_1v1 = s1_res["series_id"]
+    sim_all = client.post(f"/api/careers/{cid}/series/{sid_1v1}/simulate-all")
+    assert sim_all.status_code == 200
+    brief1 = client.get(f"/api/careers/{cid}/series/{sid_1v1}").json()
+    assert brief1["series"]["status"] == "completed"
+    assert len(brief1["games"]) >= 2
+    assert len(brief1["series_box_score"]) == 2
+    for g in brief1["games"]:
+        ps = g["player_stats"]
+        assert len(ps) == 2
+        # In 1v1, side 1's damage dealt MUST equal side 2's damage taken (and vice versa)!
+        p_s1 = next(x for x in ps if x["side"] == 1)
+        p_s2 = next(x for x in ps if x["side"] == 2)
+        assert round(p_s1["damage_dealt"]) == round(p_s2["damage_taken"])
+        assert round(p_s2["damage_dealt"]) == round(p_s1["damage_taken"])
+        winner = p_s1 if g["winner_side"] == 1 else p_s2
+        loser = p_s2 if g["winner_side"] == 1 else p_s1
+        assert winner["kos"] == 3 and loser["falls"] == 3
+        assert winner["falls"] == 3 - g["stocks_remaining"]
+
+    # 3. Multi-duo Ranked 2v2 + Separate Team ELOs + Real MD10 from 1500 + Post-Match Individual 2v2 ELO ONLY!
+    camp_duo_before = dash0["active_duo"]
+    assert camp_duo_before is not None
+    camp_partner_id = camp_duo_before["partner"]["id"]
+    # Initial starting duo starts real MD10 from 1500!
+    assert camp_duo_before["elo_2v2"] == 1500
+    assert camp_duo_before["md10_completed"] is False
+
+    # Pick a second partner (NPC in BRZ different from camp_partner_id) and add as Friend + Extra Ranked Partner!
+    with db_mod.get_conn() as conn:
+        extra_npc = conn.execute(
+            """
+            SELECT id, name FROM players
+            WHERE career_id = ? AND is_user = 0 AND id != ? AND region = 'BRZ' AND overall BETWEEN 65 AND 82
+            ORDER BY ABS(overall - 75) ASC LIMIT 1
+            """,
+            (cid, camp_partner_id),
+        ).fetchone()
+        assert extra_npc is not None
+        extra_pid = extra_npc["id"]
+
+    # Add Friend -> verify in Friends list & Dashboard!
+    fr_add = client.post(f"/api/careers/{cid}/friends/add", json={"target_player_id": extra_pid})
+    assert fr_add.status_code == 200
+    friends_list = client.get(f"/api/careers/{cid}/friends").json()["friends"]
+    assert any(f["player_id"] == extra_pid for f in friends_list)
+
+    # Invite friend as EXTRA Ranked 2v2 partner (does NOT overwrite Camp Duo!)
+    inv_rk = client.post(
+        f"/api/careers/{cid}/duos/invite", json={"target_player_id": extra_pid, "role": "ranked"}
+    ).json()
+    assert inv_rk["accepted"] is True
+    ov_pre = client.get(f"/api/careers/{cid}/ranked/overview").json()["user_2v2_duos"]
+    extra_pre = next(d for d in ov_pre if d["partner"]["id"] == extra_pid)
+    assert extra_pre["elo_2v2"] == 1500 and extra_pre["md10_games"] == 0 and extra_pre["md10_completed"] is False
+
+    # Start Ranked 2v2 with extra friend -> verify pre-match hides Individual 2v2 ELO, post-match reveals it!
+    rk2_res = client.post(
+        f"/api/careers/{cid}/ranked", json={"mode": "2v2", "best_of": 1, "partner_id": extra_pid}
+    ).json()
+    sid_2v2 = rk2_res["series_id"]
+    pre_brief = client.get(f"/api/careers/{cid}/series/{sid_2v2}").json()
+    assert pre_brief["post_match_2v2_individual"] is None  # Strictly hidden before completion!
+    for f_fighter in pre_brief["side1"]["players"] + pre_brief["side2"]["players"]:
+        assert "elo_2v2_individual" not in f_fighter
+
+    assert client.post(f"/api/careers/{cid}/series/{sid_2v2}/simulate-all").status_code == 200
+    post_brief = client.get(f"/api/careers/{cid}/series/{sid_2v2}").json()
+    assert post_brief["series"]["status"] == "completed"
+    assert post_brief["post_match_2v2_individual"] is not None
+    assert len(post_brief["post_match_2v2_individual"]) == 4  # All 4 players' Individual 2v2 ELO shown post-match!
+    assert len(post_brief["series_box_score"]) == 4
+
+    # Verify Camp Duo kept its OWN untouched separate Team ELO (0 games played, still 1500) while extra duo played 1 game!
+    ov_duos = client.get(f"/api/careers/{cid}/ranked/overview").json()["user_2v2_duos"]
+    assert len(ov_duos) >= 2
+    camp_d = next(d for d in ov_duos if d["partner"]["id"] == camp_partner_id)
+    extra_d = next(d for d in ov_duos if d["partner"]["id"] == extra_pid)
+    assert camp_d["md10_games"] == 0 and camp_d["is_camp_duo"] is True
+    assert extra_d["md10_games"] == 1 and extra_d["is_camp_duo"] is False
+
+    # 4. Spammar Ranked: simulates remaining daily limit in 1 call & returns full per-match list!
+    spam_res = client.post(f"/api/careers/{cid}/ranked/spam", json={"mode": "1v1"})
+    assert spam_res.status_code == 200
+    sp = spam_res.json()
+    assert sp["games_played"] >= 10
+    assert len(sp["matches"]) == sp["games_played"]
+    assert sp["total_damage_dealt"] > 0 and sp["total_kos"] >= 0
+    # After spamming the full daily limit, remaining daily games MUST be 0!
+    ov_after_spam = client.get(f"/api/careers/{cid}/ranked/overview").json()
+    assert ov_after_spam["career"]["ranked_matches_this_week"] == 20
+
+    # 5. Semi-Annual Ranked Soft Reset (Jun 16 Post-Midseason): ~60% ELO loss above 1000 + fresh 1v1 & 2v2 MD10!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE players SET elo_1v1 = 2500, wins_1v1 = 120, losses_1v1 = 40 WHERE id = ?", (uid,))
+        conn.execute("UPDATE duos SET elo_2v2 = 2400, md10_games = 10, md10_completed = 1 WHERE id = ?", (camp_d["id"],))
+        conn.execute("UPDATE careers SET career_date = '2026-06-15', last_ranked_reset_key = NULL WHERE id = ?", (cid,))
+    adv_reset = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1})
+    assert adv_reset.status_code == 200
+    ar_json = adv_reset.json()
+    assert ar_json["ranked_reset"] is not None
+    # 1000 + (2500 - 1000) * 0.40 = 1600 (~60% loss above 1000!)
+    assert ar_json["ranked_reset"]["old_elo_1v1"] == 2500
+    assert ar_json["ranked_reset"]["new_elo_1v1"] == 1600
+    dash_post_reset = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_post_reset["user"]["elo_1v1"] == 1600
+    assert dash_post_reset["user"]["wins_1v1"] == 0 and dash_post_reset["user"]["losses_1v1"] == 0
+    assert dash_post_reset["user"]["md10_1v1_completed"] is False
+    assert dash_post_reset["user"]["md10_1v1_games"] == 0
+    assert dash_post_reset["active_duo"]["md10_completed"] is False
+    assert dash_post_reset["active_duo"]["md10_games"] == 0
+
+    # Play 10 Ranked 1v1 games via Spammar -> 1v1 MD10 completes automatically!
+    sp_md10 = client.post(f"/api/careers/{cid}/ranked/spam", json={"mode": "1v1", "count": 10}).json()
+    assert sp_md10["games_played"] == 10
+    assert any(m["md10_just_completed"] for m in sp_md10["matches"])
+    dash_md10_done = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_md10_done["user"]["md10_1v1_completed"] is True
+
+    # 6. Official Circuit Titles ONLY from Official Camps (NOT community cups!) + Player Profiles + Equip Title!
+    assert build_official_title_spec("Summer Championship 1v1", "seasonal", "1v1", 1, 2026)[0] == "Summer Winner '26"
+    assert build_official_title_spec("Summer Championship 1v1", "seasonal", "1v1", 2, 2026)[0] == "Summer Finalist '26"
+    assert build_official_title_spec("BCX World Championship", "bcx", "1v1", 1, 2026)[0] == "BCX World Champion '26"
+    assert build_official_title_spec("Brawltalha Cup #1", "community_cup", "1v1", 1, 2026) is None  # Community cups NEVER grant Official Titles!
+
+    # Award an Official Summer Winner '26 title to user and verify Profile + Equip!
+    with db_mod.get_conn() as conn:
+        t_cur = conn.execute(
+            """
+            INSERT INTO tournaments (career_id, season, week, event_date, name, tier, mode, format, region, prize_pool, points_pool, status)
+            VALUES (?, 1, 28, '2026-07-12', 'Summer Championship 1v1', 'seasonal', '1v1', 'double_elimination', 'BRZ', 25000, 1000, 'completed')
+            """,
+            (cid,),
+        )
+        t_id_sum = t_cur.lastrowid
+        e_cur = conn.execute(
+            "INSERT INTO tournament_entries (tournament_id, seed, player_id, entry_name, final_placement, prize_won, points_won) VALUES (?, 1, ?, 'V11Champion', 1, 10000, 1000)",
+            (t_id_sum, uid),
+        )
+        e_id_sum = e_cur.lastrowid
+        t_row = conn.execute("SELECT * FROM tournaments WHERE id = ?", (t_id_sum,)).fetchone()
+        entries_rows = conn.execute("SELECT * FROM tournament_entries WHERE tournament_id = ?", (t_id_sum,)).fetchall()
+        awarded = award_official_titles_for_tournament(
+            conn, t_row, entries_rows, {e_id_sum: (uid, None, True)}, "2026-07-12", "2026-07-12T12:00:00"
+        )
+        assert awarded >= 1
+
+    u_prof = client.get(f"/api/careers/{cid}/players/{uid}/profile").json()
+    assert "elo_2v2_individual" not in u_prof["player"]
+    assert any(t["title_text"] == "Summer Winner '26" for t in u_prof["official_titles"])
+    eq_res = client.post(f"/api/careers/{cid}/profile/equip-title", json={"title_text": "Summer Winner '26"})
+    assert eq_res.status_code == 200 and eq_res.json()["equipped_title"] == "Summer Winner '26"
+
+    # NPC Profile (ALL players have a complete profile + actions + hidden individual 2v2 ELO!)
+    npc_prof = client.get(f"/api/careers/{cid}/players/{extra_pid}/profile").json()
+    assert npc_prof["player"]["is_user"] is False
+    assert npc_prof["relationship"]["is_friend"] is True
+    assert "elo_2v2_individual" not in npc_prof["player"]
+
+    # 7. Save-Safe Auto-Updater: semver check + WAL-safe backup + config endpoint!
+    assert is_newer_version("v0.12.0-alpha", "0.11.0-alpha") is True
+    assert is_newer_version("0.11.0", "0.11.0-alpha") is True
+    assert is_newer_version("0.11.0-alpha", "0.11.0-alpha") is False
+    bk = client.post("/api/updater/backup")
+    assert bk.status_code == 200 and bk.json()["backup"]["filename"].endswith(".db")
+    up_st = client.get("/api/updater/status").json()
+    assert "alpha" in up_st["current_version"]
+    assert len(up_st["backups"]) >= 1
+
+    # 8. Manual Report with full DMG/KOs/Falls -> populates Series Box Score!
+    assert client.post(f"/api/careers/{cid}/advance-day", json={"days": 1}).status_code == 200
+    man_rk = client.post(f"/api/careers/{cid}/ranked", json={"mode": "1v1", "best_of": 1}).json()
+    man_sid = man_rk["series_id"]
+    rec_man = client.post(
+        f"/api/careers/{cid}/series/{man_sid}/record-game",
+        json={
+            "winner_side": 1,
+            "map_name": "Small Brawlhalla",
+            "stocks_remaining": 2,
+            "duration_seconds": 165,
+            "user_damage_dealt": 540,
+            "user_damage_taken": 310,
+            "user_kos": 3,
+            "user_falls": 1,
+            "user_suicides": 0,
+            "opp_damage_dealt": 310,
+            "source": "manual",
+        },
+    )
+    assert rec_man.status_code == 200
+    man_brief = client.get(f"/api/careers/{cid}/series/{man_sid}").json()
+    assert len(man_brief["series_box_score"]) == 2
+    u_box = next(x for x in man_brief["series_box_score"] if x["is_user"])
+    assert u_box["damage_dealt"] == 540 and u_box["damage_taken"] == 310 and u_box["kos"] == 3 and u_box["falls"] == 1
+
+    # 9. Secret HackTools endpoint updates OVR, POT, ELO, Cash & Lv.100 Golden Name!
+    hk_res = client.post(
+        f"/api/careers/{cid}/profile/hacktools",
+        json={
+            "overall": 97,
+            "potential": 99,
+            "elo_1v1": 2950,
+            "elo_2v2": 2880,
+            "wins_1v1": 140,
+            "main_legend_level": 100,
+            "cash": 999000,
+        },
+    )
+    assert hk_res.status_code == 200
+    hk_prof = client.get(f"/api/careers/{cid}/players/{uid}/profile").json()
+    assert hk_prof["player"]["overall"] == 97 and hk_prof["player"]["potential"] == 99
+    assert hk_prof["player"]["elo_1v1"] == 2950 and hk_prof["player"]["is_gold_name"] is True
+    assert hk_prof["career_stats"]["cash"] == 999000
+
+    # 10. Custom player 86845023 -> Kitsune>"< with Potential 84!
+    with db_mod.get_conn() as conn:
+        kit = conn.execute(
+            "SELECT name, potential FROM players WHERE career_id = ? AND brawlhalla_id = 86845023",
+            (cid,),
+        ).fetchone()
+        assert kit is not None and kit["name"] == 'Kitsune>"<' and kit["potential"] == 84
+
+
+
+
+
+
+
+

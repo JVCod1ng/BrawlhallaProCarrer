@@ -1,0 +1,163 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "BrawlFont";
+  src: url("/assets/fonts/ErasDemiITC.ttf") format("truetype");
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@layer base {
+  * {
+    font-family: "BrawlFont", "Segoe UI", Tahoma, sans-serif;
+  }
+
+  body {
+    background-color: #122130;
+    background-image:
+      linear-gradient(180deg, #1b384c 0%, #122130 340px, #0e1823 100%);
+    min-height: 100vh;
+    color: #eef4fa;
+  }
+
+  .brawl-shadow {
+    text-shadow: 2px 2px 0px rgba(0, 0, 0, 0.72);
+  }
+
+  .brawl-shadow-sm {
+    text-shadow: 1px 1px 0px rgba(0, 0, 0, 0.65);
+  }
+
+  .font-num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Authentic Brawlhalla Level 100 Legend Golden Name ("nomezinho dourado") — crisp, solid, high-contrast gold */
+  .brawl-gold-name {
+    color: #f8ce46;
+    text-shadow:
+      1px 1px 0 #1c1300,
+      -1px -1px 0 rgba(28, 19, 0, 0.72),
+      0 0 8px rgba(248, 206, 70, 0.28);
+    font-weight: 700;
+  }
+}
+
+/* Authentic Brawlhalla in-game panel & mold frames */
+.brawl-panel {
+  background-color: #162433;
+  border: 2px solid #2b4560;
+  border-radius: 10px;
+  box-shadow:
+    inset 0 1px 0 rgba(122, 228, 231, 0.12),
+    0 8px 20px rgba(0, 0, 0, 0.35);
+}
+
+.brawl-mold-main {
+  background-image: url("/assets/sprites/backmold.png");
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+.brawl-mold-mini {
+  background-image: url("/assets/sprites/serverrankmold.png");
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  background-position: center;
+}
+
+/* Tactile fighting-game buttons (no neon glow!) */
+.brawl-btn-gold {
+  background: linear-gradient(180deg, #f9d142 0%, #e0a518 100%);
+  color: #131c27;
+  border: 2px solid #ffe785;
+  border-bottom: 4px solid #9e6d06;
+  border-radius: 8px;
+  transition: filter 0.15s, transform 0.1s;
+}
+.brawl-btn-gold:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+.brawl-btn-gold:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.brawl-btn-blue {
+  background: linear-gradient(180deg, #329be8 0%, #1d6eb5 100%);
+  color: #ffffff;
+  border: 2px solid #6cc3ff;
+  border-bottom: 4px solid #124878;
+  border-radius: 8px;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.5);
+  transition: filter 0.15s, transform 0.1s;
+}
+.brawl-btn-blue:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+.brawl-btn-blue:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.brawl-btn-slate {
+  background: linear-gradient(180deg, #253b52 0%, #192a3b 100%);
+  color: #e6f1fa;
+  border: 2px solid #3c5d7e;
+  border-bottom: 4px solid #0e1924;
+  border-radius: 8px;
+  transition: filter 0.15s, border-color 0.15s;
+}
+.brawl-btn-slate:hover:not(:disabled) {
+  border-color: #6cc3ff;
+  filter: brightness(1.1);
+}
+
+.brawl-btn-red {
+  background: linear-gradient(180deg, #dc4c4c 0%, #a82929 100%);
+  color: #ffffff;
+  border: 2px solid #f27c7c;
+  border-bottom: 4px solid #6e1515;
+  border-radius: 8px;
+  text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.5);
+  transition: filter 0.15s;
+}
+.brawl-btn-red:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.brawl-divider {
+  height: 2px;
+  background: linear-gradient(90deg, transparent, rgba(122, 228, 231, 0.45), transparent);
+}
+
+/* Corehalla-style leaderboard zebra table */
+.corehalla-table th {
+  background-color: #111a24;
+  color: #8ba5bf;
+  border-bottom: 2px solid #29415a;
+}
+.corehalla-table tbody tr:nth-child(odd) {
+  background-color: #15212f;
+}
+.corehalla-table tbody tr:nth-child(even) {
+  background-color: #1a2838;
+}
+.corehalla-table tbody tr:hover {
+  background-color: #23384f;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #0e1823;
+}
+::-webkit-scrollbar-thumb {
+  background: #2b4560;
+  border-radius: 6px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3d6287;
+}

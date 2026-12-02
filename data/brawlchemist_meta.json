@@ -1,0 +1,538 @@
+{
+  "source": "brawlchemist.com",
+  "fetched_at": "2026-12-02T19:43:55",
+  "weapons": {
+    "Sword": {
+      "weapon": "Sword",
+      "pick_pct": 11.07,
+      "win_pct": 60.84,
+      "games": 103319
+    },
+    "Blasters": {
+      "weapon": "Blasters",
+      "pick_pct": 9.63,
+      "win_pct": 61.14,
+      "games": 89910
+    },
+    "Spear": {
+      "weapon": "Spear",
+      "pick_pct": 9.39,
+      "win_pct": 59.69,
+      "games": 87715
+    },
+    "Hammer": {
+      "weapon": "Hammer",
+      "pick_pct": 8.62,
+      "win_pct": 60.58,
+      "games": 80475
+    },
+    "Katars": {
+      "weapon": "Katars",
+      "pick_pct": 8.6,
+      "win_pct": 60.53,
+      "games": 80298
+    },
+    "Bow": {
+      "weapon": "Bow",
+      "pick_pct": 7.92,
+      "win_pct": 60.93,
+      "games": 73990
+    },
+    "Cannon": {
+      "weapon": "Cannon",
+      "pick_pct": 6.72,
+      "win_pct": 61.67,
+      "games": 62703
+    },
+    "Scythe": {
+      "weapon": "Scythe",
+      "pick_pct": 6.09,
+      "win_pct": 58.26,
+      "games": 56848
+    },
+    "Axe": {
+      "weapon": "Axe",
+      "pick_pct": 5.8,
+      "win_pct": 60.07,
+      "games": 54135
+    },
+    "Orb": {
+      "weapon": "Orb",
+      "pick_pct": 4.54,
+      "win_pct": 59.36,
+      "games": 42389
+    },
+    "Rocket Lance": {
+      "weapon": "Rocket Lance",
+      "pick_pct": 3.76,
+      "win_pct": 59.8,
+      "games": 35116
+    },
+    "Battle Boots": {
+      "weapon": "Battle Boots",
+      "pick_pct": 2.23,
+      "win_pct": 60.26,
+      "games": 20786
+    },
+    "Chakram": {
+      "weapon": "Chakram",
+      "pick_pct": 2.21,
+      "win_pct": 61.59,
+      "games": 20623
+    },
+    "Greatsword": {
+      "weapon": "Greatsword",
+      "pick_pct": 1.92,
+      "win_pct": 59.32,
+      "games": 17880
+    },
+    "Gauntlets": {
+      "weapon": "Gauntlets",
+      "pick_pct": 11.38,
+      "win_pct": 59.46,
+      "games": 107487
+    }
+  },
+  "legends": {
+    "Diana": {
+      "legend": "Diana",
+      "pick_pct": 4.53,
+      "win_pct": 61.66,
+      "games": 21395
+    },
+    "Teros": {
+      "legend": "Teros",
+      "pick_pct": 4.17,
+      "win_pct": 60.21,
+      "games": 19673
+    },
+    "Mordex": {
+      "legend": "Mordex",
+      "pick_pct": 4.04,
+      "win_pct": 57.8,
+      "games": 19069
+    },
+    "Ember": {
+      "legend": "Ember",
+      "pick_pct": 3.37,
+      "win_pct": 62.11,
+      "games": 15889
+    },
+    "Caspian": {
+      "legend": "Caspian",
+      "pick_pct": 3.09,
+      "win_pct": 60.16,
+      "games": 14604
+    },
+    "Bödvar": {
+      "legend": "Bödvar",
+      "pick_pct": 3.09,
+      "win_pct": 59.94,
+      "games": 14597
+    },
+    "Ada": {
+      "legend": "Ada",
+      "pick_pct": 2.84,
+      "win_pct": 62.86,
+      "games": 13395
+    },
+    "Wu Shang": {
+      "legend": "Wu Shang",
+      "pick_pct": 2.82,
+      "win_pct": 57.13,
+      "games": 13321
+    },
+    "Val": {
+      "legend": "Val",
+      "pick_pct": 2.74,
+      "win_pct": 59.83,
+      "games": 12933
+    },
+    "Asuri": {
+      "legend": "Asuri",
+      "pick_pct": 2.49,
+      "win_pct": 60.47,
+      "games": 11739
+    },
+    "Petra": {
+      "legend": "Petra",
+      "pick_pct": 2.45,
+      "win_pct": 60.98,
+      "games": 11553
+    },
+    "Qinghua & Baobao": {
+      "legend": "Qinghua & Baobao",
+      "pick_pct": 2.13,
+      "win_pct": 58.38,
+      "games": 10077
+    },
+    "Yumiko": {
+      "legend": "Yumiko",
+      "pick_pct": 2.04,
+      "win_pct": 62.01,
+      "games": 9608
+    },
+    "Queen Nai": {
+      "legend": "Queen Nai",
+      "pick_pct": 1.97,
+      "win_pct": 60.24,
+      "games": 9311
+    },
+    "Cassidy": {
+      "legend": "Cassidy",
+      "pick_pct": 1.92,
+      "win_pct": 62.17,
+      "games": 9085
+    },
+    "Tezca": {
+      "legend": "Tezca",
+      "pick_pct": 1.81,
+      "win_pct": 60.3,
+      "games": 8525
+    },
+    "Lin Fei": {
+      "legend": "Lin Fei",
+      "pick_pct": 1.78,
+      "win_pct": 60.4,
+      "games": 8397
+    },
+    "Priya": {
+      "legend": "Priya",
+      "pick_pct": 1.78,
+      "win_pct": 62.51,
+      "games": 8390
+    },
+    "Orion": {
+      "legend": "Orion",
+      "pick_pct": 1.71,
+      "win_pct": 58.46,
+      "games": 8086
+    },
+    "Hattori": {
+      "legend": "Hattori",
+      "pick_pct": 1.66,
+      "win_pct": 59.74,
+      "games": 7847
+    },
+    "Scarlet": {
+      "legend": "Scarlet",
+      "pick_pct": 1.6,
+      "win_pct": 59.82,
+      "games": 7532
+    },
+    "Nix": {
+      "legend": "Nix",
+      "pick_pct": 1.59,
+      "win_pct": 56.92,
+      "games": 7486
+    },
+    "Koji": {
+      "legend": "Koji",
+      "pick_pct": 1.55,
+      "win_pct": 58.55,
+      "games": 7303
+    },
+    "Onyx": {
+      "legend": "Onyx",
+      "pick_pct": 1.5,
+      "win_pct": 62.08,
+      "games": 7089
+    },
+    "Isaiah": {
+      "legend": "Isaiah",
+      "pick_pct": 1.43,
+      "win_pct": 60.48,
+      "games": 6736
+    },
+    "Zariel": {
+      "legend": "Zariel",
+      "pick_pct": 1.41,
+      "win_pct": 59.73,
+      "games": 6641
+    },
+    "Lucien": {
+      "legend": "Lucien",
+      "pick_pct": 1.32,
+      "win_pct": 60.85,
+      "games": 6240
+    },
+    "Mirage": {
+      "legend": "Mirage",
+      "pick_pct": 1.32,
+      "win_pct": 57.42,
+      "games": 6226
+    },
+    "Vivi": {
+      "legend": "Vivi",
+      "pick_pct": 1.27,
+      "win_pct": 61.22,
+      "games": 5990
+    },
+    "Dusk": {
+      "legend": "Dusk",
+      "pick_pct": 1.26,
+      "win_pct": 59.83,
+      "games": 5945
+    },
+    "Xull": {
+      "legend": "Xull",
+      "pick_pct": 1.26,
+      "win_pct": 62.0,
+      "games": 5939
+    },
+    "Brynn": {
+      "legend": "Brynn",
+      "pick_pct": 1.13,
+      "win_pct": 61.63,
+      "games": 5327
+    },
+    "Aurus": {
+      "legend": "Aurus",
+      "pick_pct": 1.13,
+      "win_pct": 60.09,
+      "games": 5314
+    },
+    "Cross": {
+      "legend": "Cross",
+      "pick_pct": 1.09,
+      "win_pct": 60.43,
+      "games": 5161
+    },
+    "Lord Vraxx": {
+      "legend": "Lord Vraxx",
+      "pick_pct": 1.08,
+      "win_pct": 63.08,
+      "games": 5114
+    },
+    "Kor": {
+      "legend": "Kor",
+      "pick_pct": 1.08,
+      "win_pct": 59.35,
+      "games": 5083
+    },
+    "Fait": {
+      "legend": "Fait",
+      "pick_pct": 1.06,
+      "win_pct": 56.88,
+      "games": 5016
+    },
+    "Magyar": {
+      "legend": "Magyar",
+      "pick_pct": 1.05,
+      "win_pct": 61.02,
+      "games": 4964
+    },
+    "Kaya": {
+      "legend": "Kaya",
+      "pick_pct": 0.91,
+      "win_pct": 60.63,
+      "games": 4305
+    },
+    "Jaeyun": {
+      "legend": "Jaeyun",
+      "pick_pct": 0.89,
+      "win_pct": 60.98,
+      "games": 4182
+    },
+    "Artemis": {
+      "legend": "Artemis",
+      "pick_pct": 0.86,
+      "win_pct": 61.12,
+      "games": 4082
+    },
+    "Lady Vera": {
+      "legend": "Lady Vera",
+      "pick_pct": 0.86,
+      "win_pct": 63.45,
+      "games": 4066
+    },
+    "Jiro": {
+      "legend": "Jiro",
+      "pick_pct": 0.86,
+      "win_pct": 58.7,
+      "games": 4044
+    },
+    "Thatch": {
+      "legend": "Thatch",
+      "pick_pct": 0.79,
+      "win_pct": 59.83,
+      "games": 3744
+    },
+    "Sentinel": {
+      "legend": "Sentinel",
+      "pick_pct": 0.75,
+      "win_pct": 60.91,
+      "games": 3533
+    },
+    "Rayman": {
+      "legend": "Rayman",
+      "pick_pct": 0.74,
+      "win_pct": 58.92,
+      "games": 3508
+    },
+    "Ulgrim": {
+      "legend": "Ulgrim",
+      "pick_pct": 0.73,
+      "win_pct": 59.37,
+      "games": 3463
+    },
+    "Barraza": {
+      "legend": "Barraza",
+      "pick_pct": 0.68,
+      "win_pct": 60.81,
+      "games": 3215
+    },
+    "Mako": {
+      "legend": "Mako",
+      "pick_pct": 0.68,
+      "win_pct": 59.0,
+      "games": 3190
+    },
+    "Arcadia": {
+      "legend": "Arcadia",
+      "pick_pct": 0.64,
+      "win_pct": 56.8,
+      "games": 3023
+    },
+    "Seven": {
+      "legend": "Seven",
+      "pick_pct": 0.62,
+      "win_pct": 60.17,
+      "games": 2935
+    },
+    "Azoth": {
+      "legend": "Azoth",
+      "pick_pct": 0.61,
+      "win_pct": 59.76,
+      "games": 2885
+    },
+    "Ransom": {
+      "legend": "Ransom",
+      "pick_pct": 0.6,
+      "win_pct": 58.99,
+      "games": 2853
+    },
+    "Loki": {
+      "legend": "Loki",
+      "pick_pct": 0.6,
+      "win_pct": 59.12,
+      "games": 2823
+    },
+    "Red Raptor": {
+      "legend": "Red Raptor",
+      "pick_pct": 0.6,
+      "win_pct": 59.98,
+      "games": 2811
+    },
+    "Jhala": {
+      "legend": "Jhala",
+      "pick_pct": 0.59,
+      "win_pct": 58.75,
+      "games": 2790
+    },
+    "Gnash": {
+      "legend": "Gnash",
+      "pick_pct": 0.57,
+      "win_pct": 59.7,
+      "games": 2680
+    },
+    "Ezio": {
+      "legend": "Ezio",
+      "pick_pct": 0.56,
+      "win_pct": 58.24,
+      "games": 2665
+    },
+    "Imugi": {
+      "legend": "Imugi",
+      "pick_pct": 0.53,
+      "win_pct": 56.68,
+      "games": 2521
+    },
+    "Ragnir": {
+      "legend": "Ragnir",
+      "pick_pct": 0.52,
+      "win_pct": 60.29,
+      "games": 2445
+    },
+    "Volkov": {
+      "legend": "Volkov",
+      "pick_pct": 0.5,
+      "win_pct": 57.66,
+      "games": 2369
+    },
+    "Reno": {
+      "legend": "Reno",
+      "pick_pct": 0.5,
+      "win_pct": 58.28,
+      "games": 2349
+    },
+    "Rupture": {
+      "legend": "Rupture",
+      "pick_pct": 0.45,
+      "win_pct": 56.32,
+      "games": 2127
+    },
+    "Thor": {
+      "legend": "Thor",
+      "pick_pct": 0.42,
+      "win_pct": 61.78,
+      "games": 1973
+    },
+    "King Zuva": {
+      "legend": "King Zuva",
+      "pick_pct": 0.37,
+      "win_pct": 58.96,
+      "games": 1747
+    },
+    "Thea": {
+      "legend": "Thea",
+      "pick_pct": 0.36,
+      "win_pct": 58.44,
+      "games": 1713
+    },
+    "Munin": {
+      "legend": "Munin",
+      "pick_pct": 0.35,
+      "win_pct": 55.55,
+      "games": 1667
+    },
+    "Sir Roland": {
+      "legend": "Sir Roland",
+      "pick_pct": 0.33,
+      "win_pct": 58.84,
+      "games": 1555
+    },
+    "Vector": {
+      "legend": "Vector",
+      "pick_pct": 0.31,
+      "win_pct": 60.6,
+      "games": 1444
+    }
+  },
+  "top_meta_legends": [
+    "Ada",
+    "Ember",
+    "Diana",
+    "Priya",
+    "Teros",
+    "Lady Vera",
+    "Cassidy",
+    "Yumiko",
+    "Lord Vraxx",
+    "Onyx",
+    "Petra",
+    "Caspian",
+    "Bödvar",
+    "Xull",
+    "Asuri",
+    "Val",
+    "Brynn",
+    "Vivi",
+    "Queen Nai",
+    "Lin Fei",
+    "Tezca",
+    "Lucien",
+    "Thor",
+    "Magyar"
+  ]
+}

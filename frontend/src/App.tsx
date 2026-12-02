@@ -1,0 +1,410 @@
+import React, { useEffect, useState } from "react";
+import {
+  Briefcase,
+  Building2,
+  CalendarDays,
+  GitBranch,
+  Inbox,
+  LayoutDashboard,
+  LogOut,
+  Swords,
+  Trophy,
+  Users,
+} from "lucide-react";
+import { api } from "./api/client";
+import { LegendAvatar } from "./components/UiKit";
+import { CalendarPage } from "./pages/CalendarPage";
+import { CareerHubPage } from "./pages/CareerHubPage";
+import { CareerSelectPage } from "./pages/CareerSelectPage";
+import { DashboardPage } from "./pages/DashboardPage";
+import { DuoHubPage } from "./pages/DuoHubPage";
+import { InboxPage } from "./pages/InboxPage";
+import { MatchdayPage } from "./pages/MatchdayPage";
+import { OrgHubPage } from "./pages/OrgHubPage";
+import { PlayerProfilePage } from "./pages/PlayerProfilePage";
+import { RankedPage } from "./pages/RankedPage";
+import { RankingsPage } from "./pages/RankingsPage";
+import { TournamentsPage } from "./pages/TournamentsPage";
+import type { CareerSummary, DashboardData, MetaData } from "./types";
+
+type TabKey =
+  | "dashboard"
+  | "calendar"
+  | "ranked"
+  | "tournaments"
+  | "rankings"
+  | "duo"
+  | "org"
+  | "hub"
+  | "inbox"
+  | "matchday"
+  | "profile";
+
+class PageErrorBoundary extends React.Component<
+  { children: React.ReactNode; resetKey: string; onReset: () => void },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode; resetKey: string; onReset: () => void }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="brawl-panel p-6 max-w-xl mx-auto my-8 space-y-3 border-[#e5484d]">
+          <h2 className="text-lg text-[#ffd700] uppercase">Erro ao renderizar tela</h2>
+          <p className="text-xs text-[#ffd4d6] font-mono break-all">{this.state.error.message}</p>
+          <p className="text-xs text-[#9cb5cc]">
+            Dica: se você acabou de atualizar o projeto, reinicie pelo <code>start.bat</code> para carregar o backend novo.
+          </p>
+          <button
+            onClick={() => {
+              this.setState({ error: null });
+              this.props.onReset();
+            }}
+            className="brawl-btn-gold px-4 py-2 text-xs uppercase cursor-pointer"
+          >
+            Voltar ao Painel
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+export default function App() {
+  const [meta, setMeta] = useState<MetaData | null>(null);
+  const [careers, setCareers] = useState<CareerSummary[]>([]);
+  const [activeCareerId, setActiveCareerId] = useState<number | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [tab, setTab] = useState<TabKey>("dashboard");
+  const [matchdaySeriesId, setMatchdaySeriesId] = useState<number | null>(null);
+  const [profilePlayerId, setProfilePlayerId] = useState<number | null>(null);
+  const [profileReturnTab, setProfileReturnTab] = useState<TabKey>("dashboard");
+  const [toast, setToast] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
+
+  function openProfile(pid: number) {
+    if (tab !== "profile") {
+      setProfileReturnTab(tab);
+    }
+    setProfilePlayerId(pid);
+    setTab("profile");
+  }
+
+  function notify(msg: string, kind: "ok" | "err" = "ok") {
+    setToast({ msg, kind });
+    setTimeout(() => {
+      setToast((curr) => (curr?.msg === msg ? null : curr));
+    }, 4500);
+  }
+
+  async function loadBoot() {
+    try {
+      const [m, list] = await Promise.all([api.getMeta(), api.listCareers()]);
+      setMeta(m);
+      setCareers(list);
+    } catch (err: any) {
+      notify(err.message || "Falha ao conectar com o servidor", "err");
+    }
+  }
+
+  async function loadDashboard(cid: number) {
+    try {
+      const d = await api.getDashboard(cid);
+      setDashboard(d);
+    } catch (err: any) {
+      notify(err.message, "err");
+    }
+  }
+
+  useEffect(() => {
+    loadBoot();
+  }, []);
+
+  useEffect(() => {
+    if (activeCareerId !== null) {
+      loadDashboard(activeCareerId);
+    }
+  }, [activeCareerId]);
+
+  if (!meta) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-[#7ae4e7]">
+        Carregando Pro Brawlhalla Career...
+      </div>
+    );
+  }
+
+  const toastEl = toast && (
+    <div
+      className={`fixed bottom-5 right-5 z-50 max-w-md rounded-lg border-2 px-4 py-3 text-sm shadow-2xl ${
+        toast.kind === "err"
+          ? "border-[#e5484d] bg-[#2e1418] text-[#ffd4d6]"
+          : "border-[#38b6ff] bg-[#102436] text-[#e6f7ff]"
+      }`}
+    >
+      {toast.msg}
+    </div>
+  );
+
+  if (activeCareerId === null || !dashboard) {
+    return (
+      <>
+        <CareerSelectPage
+          careers={careers}
+          meta={meta}
+          onSelectCareer={(id) => {
+            setActiveCareerId(id);
+            setTab("dashboard");
+          }}
+          onRefresh={loadBoot}
+          onNotify={notify}
+        />
+        {toastEl}
+      </>
+    );
+  }
+
+  const rankedActiveCount = dashboard.active_series.filter((s) => s.tournament_id === null).length;
+  const campActiveCount = dashboard.active_series.filter((s) => s.tournament_id !== null).length;
+  const pendingInvitesCount = dashboard.pending_camp_invites?.length || 0;
+  const inboxBadge = Math.max(dashboard.unread_inbox || 0, pendingInvitesCount) || undefined;
+
+  const navItems: Array<{ key: TabKey; label: string; icon: any; badge?: number }> = [
+    { key: "dashboard", label: "Painel", icon: LayoutDashboard },
+    { key: "calendar", label: "Calendário", icon: CalendarDays },
+    { key: "ranked", label: "Ranked", icon: Swords, badge: rankedActiveCount || undefined },
+    { key: "tournaments", label: "Camps", icon: GitBranch, badge: campActiveCount || undefined },
+    { key: "rankings", label: "Ranking", icon: Trophy },
+    { key: "duo", label: "Duo 2v2", icon: Users },
+    { key: "org", label: "ORG", icon: Building2 },
+    { key: "hub", label: "Loja", icon: Briefcase },
+    { key: "inbox", label: "E-mails", icon: Inbox, badge: inboxBadge },
+  ];
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Authentic Pro Brawlhalla Navbar (fits all 9 tabs cleanly without clipping at 1100px+!) */}
+      <header className="sticky top-0 z-30 border-b-2 border-[#274059] bg-[#121e2b]">
+        <div className="max-w-7xl mx-auto px-3 h-15 flex items-center justify-between gap-2">
+          <nav className="flex items-center h-full gap-0.5 overflow-x-auto no-scrollbar">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  onClick={() => setTab(item.key)}
+                  title={item.label}
+                  className={`relative shrink-0 h-full inline-flex items-center gap-1 px-2 text-[11px] uppercase tracking-tight border-b-4 transition cursor-pointer ${
+                    active
+                      ? "border-[#ffd700] text-[#ffd700] bg-[#1a2d40]"
+                      : "border-transparent text-[#7ae4e7] hover:text-white hover:bg-[#182838]"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span className="hidden md:inline whitespace-nowrap">{item.label}</span>
+                  {item.badge ? (
+                    <span className="ml-0.5 rounded-full bg-[#ffd700] text-[#111c29] px-1.5 text-[10px]">
+                      {item.badge}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
+          </nav>
+
+          {/* Right: Player Profile Strip with Official Legend Avatar + Daily Date + Saves */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => openProfile(dashboard.user.id)}
+              title="Abrir Meu Perfil de Jogador"
+              className={`flex items-center gap-2 rounded-lg px-2 py-1 transition cursor-pointer border ${
+                tab === "profile" && profilePlayerId === dashboard.user.id
+                  ? "bg-[#223952] border-[#ffd700] shadow-[0_0_12px_rgba(255,215,0,0.3)]"
+                  : "bg-[#18293a] border-[#2c4863] hover:border-[#ffd700]"
+              }`}
+            >
+              <LegendAvatar src={dashboard.user.legend_portrait} name={dashboard.user.main_legend} size="xs" borderColor="#ffd700" />
+              <div className="hidden sm:block text-left leading-tight">
+                <div className="text-[11px] text-white truncate max-w-[125px] flex items-center gap-1">
+                  <span className="truncate">{dashboard.user.tagged_name || dashboard.user.name}</span>
+                </div>
+                <div className="text-[10px] text-[#ffd700] font-num whitespace-nowrap">
+                  {dashboard.career.date_short || `T${dashboard.career.season} S${dashboard.career.week}`} • USD {Math.round(dashboard.career.cash).toLocaleString()}
+                </div>
+              </div>
+            </button>
+
+            <button
+              onClick={() => {
+                setActiveCareerId(null);
+                setDashboard(null);
+                loadBoot();
+              }}
+              title="Trocar de Save"
+              className="brawl-btn-slate inline-flex items-center gap-1 px-2 py-1.5 text-[11px] uppercase cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span className="hidden xl:inline">Saves</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+        <PageErrorBoundary resetKey={`${tab}-${activeCareerId}-${matchdaySeriesId}-${profilePlayerId}`} onReset={() => setTab("dashboard")}>
+        {tab === "dashboard" && (
+          <DashboardPage
+            data={dashboard}
+            onReload={() => loadDashboard(activeCareerId)}
+            onOpenMatchday={(sid) => {
+              setMatchdaySeriesId(sid);
+              setTab("matchday");
+            }}
+            onOpenProfile={openProfile}
+            onNavigate={(t) => setTab(t as TabKey)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "profile" && profilePlayerId !== null && (
+          <PlayerProfilePage
+            careerId={activeCareerId}
+            playerId={profilePlayerId}
+            onBack={() => setTab(profileReturnTab === "profile" ? "dashboard" : profileReturnTab)}
+            onOpenPlayerProfile={openProfile}
+            onOpenMatchday={(sid) => {
+              setMatchdaySeriesId(sid);
+              setTab("matchday");
+            }}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "calendar" && (
+          <CalendarPage
+            careerId={activeCareerId}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onOpenMatchday={(sid) => {
+              setMatchdaySeriesId(sid);
+              setTab("matchday");
+            }}
+            onNavigate={(t) => setTab(t as TabKey)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "ranked" && (
+          <RankedPage
+            careerId={activeCareerId}
+            onOpenMatchday={(sid) => {
+              setMatchdaySeriesId(sid);
+              setTab("matchday");
+            }}
+            onOpenProfile={openProfile}
+            onNavigate={(t) => setTab(t as TabKey)}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "matchday" && matchdaySeriesId !== null && (
+          <MatchdayPage
+            careerId={activeCareerId}
+            seriesId={matchdaySeriesId}
+            meta={meta}
+            onBack={() => setTab("dashboard")}
+            onOpenSeries={(sid) => {
+              setMatchdaySeriesId(sid);
+              setTab("matchday");
+            }}
+            onOpenProfile={openProfile}
+            onNotify={notify}
+            onSeriesUpdated={() => loadDashboard(activeCareerId)}
+          />
+        )}
+
+        {tab === "tournaments" && (
+          <TournamentsPage
+            careerId={activeCareerId}
+            onOpenMatchday={(sid) => {
+              setMatchdaySeriesId(sid);
+              setTab("matchday");
+            }}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "rankings" && (
+          <RankingsPage
+            careerId={activeCareerId}
+            meta={meta}
+            onOpenProfile={openProfile}
+            onNotify={notify}
+            onDatabaseUpdated={() => loadDashboard(activeCareerId)}
+          />
+        )}
+
+        {tab === "duo" && (
+          <DuoHubPage
+            careerId={activeCareerId}
+            meta={meta}
+            onOpenProfile={openProfile}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "org" && (
+          <OrgHubPage
+            careerId={activeCareerId}
+            meta={meta}
+            userName={dashboard.user.name}
+            onOpenProfile={openProfile}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "hub" && (
+          <CareerHubPage
+            careerId={activeCareerId}
+            meta={meta}
+            userMainLegend={dashboard.user.main_legend}
+            userSecondaryLegend={dashboard.user.secondary_legend}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onNavigate={(t) => setTab(t as TabKey)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "inbox" && (
+          <InboxPage
+            careerId={activeCareerId}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onOpenMatchday={(sid) => {
+              setMatchdaySeriesId(sid);
+              setTab("matchday");
+            }}
+            onNavigate={(t) => setTab(t as TabKey)}
+            onNotify={notify}
+          />
+        )}
+        </PageErrorBoundary>
+      </main>
+
+      {toastEl}
+    </div>
+  );
+}
