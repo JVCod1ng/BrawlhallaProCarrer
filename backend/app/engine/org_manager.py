@@ -406,12 +406,15 @@ def sign_player_to_user_org(
     wks = max(8, min(24, int(weeks_total)))
 
     # Acceptance check: ORG prestige + Scouting level vs target OVR & prize cut
+    from app.engine.relationships import is_player_zattana
+    is_zattana = is_player_zattana(conn, career_id, target["id"])
     sct = int(org["scouting_level"] or 1)
     interest = (
         55
         + (int(org["prestige"]) - int(target["overall"])) * 1.4
         + sct * 6
         + (10 if target["organization_id"] is None else -6)
+        + (35 if is_zattana else 0)
         - (cut - 15) * 1.5
     )
     if interest < 38:

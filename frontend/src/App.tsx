@@ -349,6 +349,8 @@ export default function App() {
               setMatchdaySeriesId(sid);
               setTab("matchday");
             }}
+            onOpenProfile={openProfile}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
             onNotify={notify}
           />
         )}

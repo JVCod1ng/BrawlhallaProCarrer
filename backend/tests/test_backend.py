@@ -1988,6 +1988,291 @@ def test_v12_alpha_bugs_3v3_org_pr_mastery_rename_and_duo_interactions(isolated_
     assert resp_cel.status_code == 200 and resp_cel.json()["status"] == "completed"
 
 
+def test_v13_camps_titles_placements_sync_phases_friend_expiry_and_zattana(isolated_db, tmp_path, monkeypatch):
+    """Comprehensive v13 suite verifying EVERY mega camp & secret Zattana requirement:
+    1) Official Titles: Seasonals/Midseason Winner (#1) & Finalist (#2..#8); BCX World Champion (#1) & Finalist (#2..#32);
+       plus legacy Top 4 / Top 8 -> Finalist migration!
+    2) Double Elimination placement exactness (256-entry DE: exact counts 1,1,1,1,2,2,4,4,8,8,16,16,32,32,64,64
+       and EVERY Losers match winner strictly places ahead of their defeated opponent!)
+    3) Synchronous phase-by-phase bracket progression (never spoiling future phases ahead of user + +1 Phase & Simulate Rest)
+    4) Friend 2v2 invites auto-expire / auto-read on advancing to next day!
+    5) Secret character Zattana (Brynn, 76 OVR / 79 POT before unlock; Duo unlocks hidden potential mirroring user OVR;
+       Custom Gemini-ready chat + life interactions + Girlfriend confession; ORG passive faster energy recovery!)
+    """
+    from collections import Counter
+    import app.engine.relationships as rel_mod
+    from app.engine.brackets import compute_series_phase
+    from app.engine.profiles import build_official_title_spec, normalize_legacy_official_titles
+
+    monkeypatch.setattr(rel_mod, "DATA_DIR", tmp_path)
+
+    # --- 1. OFFICIAL TITLES RULES ---
+    assert build_official_title_spec("BRZ Winter Championship '27", "seasonal", "1v1", 1, 2027)[0] == "Winter Winner '27"
+    for pl in (2, 3, 4, 5, 7, 8):
+        assert build_official_title_spec("BRZ Winter Championship '27", "seasonal", "1v1", pl, 2027)[0] == "Winter Finalist '27"
+    assert build_official_title_spec("BRZ Winter Championship '27", "seasonal", "1v1", 9, 2027) is None
+
+    assert build_official_title_spec("Midseason Championship LAN", "lan", "2v2", 1, 2026)[0] == "Midseason 2v2 Winner '26"
+    assert build_official_title_spec("Midseason Championship LAN", "lan", "2v2", 7, 2026)[0] == "Midseason 2v2 Finalist '26"
+    assert build_official_title_spec("Midseason Championship LAN", "lan", "2v2", 9, 2026) is None
+
+    assert build_official_title_spec("BCX World Championship 2026", "bcx", "1v1", 1, 2026)[0] == "BCX World Champion '26"
+    for pl in (2, 4, 8, 13, 17, 25, 32):
+        assert build_official_title_spec("BCX World Championship 2026", "bcx", "1v1", pl, 2026)[0] == "BCX Finalist '26"
+    assert build_official_title_spec("BCX World Championship 2026", "bcx", "1v1", 33, 2026) is None
+    assert build_official_title_spec("Brawltalha #1", "community", "1v1", 1, 2026) is None
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "ZatchV13",
+            "region": "BRZ",
+            "main_legend": "Mordex",
+            "archetype": "Rushdown",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+    uid = client.get(f"/api/careers/{cid}/dashboard").json()["user"]["id"]
+
+    # Legacy title migration check ("Winter Top 4 '27" -> "Winter Finalist '27")
+    with db_mod.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO player_titles (career_id, player_id, title_text, tier, tournament_name, mode, placement, year, color_hex)
+            VALUES (?, ?, "Winter Top 4 '27", 'seasonal', "BRZ Winter Championship '27", '1v1', 4, 2027, '#c084fc')
+            """,
+            (cid, uid),
+        )
+        conn.execute("UPDATE players SET equipped_title = \"Winter Top 4 '27\" WHERE id = ?", (uid,))
+        migrated = normalize_legacy_official_titles(conn, cid)
+        assert migrated >= 1
+        eq_now = conn.execute("SELECT equipped_title FROM players WHERE id = ?", (uid,)).fetchone()[0]
+        assert eq_now == "Winter Finalist '27"
+
+    # --- 2. DOUBLE ELIMINATION 256-ENTRY PLACEMENT EXACTNESS ---
+    with db_mod.get_conn() as conn:
+        npcs = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_user = 0 LIMIT 256", (cid,)
+        ).fetchall()
+        cur = conn.execute(
+            """
+            INSERT INTO tournaments (
+                career_id, season, week, event_date, name, tier, mode, format, region,
+                bracket_size, prize_pool, points_pool, best_of_early, best_of_finals
+            ) VALUES (?, 1, 8, '2026-02-22', 'BRZ Winter Championship 2026', 'seasonal', '1v1', 'double_elimination', 'BRZ', 256, 22000, 480, 3, 5)
+            """,
+            (cid,),
+        )
+        tid_256 = cur.lastrowid
+        conn.executemany(
+            "INSERT INTO tournament_entries (tournament_id, seed, player_id, entry_name) VALUES (?, ?, ?, ?)",
+            [(tid_256, i + 1, npcs[i]["id"], npcs[i]["name"]) for i in range(256)],
+        )
+        e_rows = conn.execute("SELECT id, seed FROM tournament_entries WHERE tournament_id = ? ORDER BY seed ASC", (tid_256,)).fetchall()
+        generate_bracket(conn, tid_256, cid, "1v1", "double_elimination", {x["seed"]: x["id"] for x in e_rows}, 3, 5)
+        auto_simulate_cpu_series(conn, tid_256)
+
+        pl_rows = conn.execute("SELECT id, final_placement FROM tournament_entries WHERE tournament_id = ?", (tid_256,)).fetchall()
+        pl_by_entry = {x["id"]: x["final_placement"] for x in pl_rows}
+        counts = Counter(pl_by_entry.values())
+        expected_counts = {
+            1: 1, 2: 1, 3: 1, 4: 1, 5: 2, 7: 2, 9: 4, 13: 4,
+            17: 8, 25: 8, 33: 16, 49: 16, 65: 32, 97: 32, 129: 64, 193: 64,
+        }
+        assert dict(counts) == expected_counts, f"Placement distribution mismatch: {dict(counts)}"
+
+        # STRICT INVARIANT: In EVERY completed Losers match, the winner MUST place strictly ahead of the loser!
+        losers_matches = conn.execute(
+            "SELECT entry1_id, entry2_id, winner_side FROM series WHERE tournament_id = ? AND bracket_section = 'losers' AND status = 'completed'",
+            (tid_256,),
+        ).fetchall()
+        assert len(losers_matches) == 254
+        for lm in losers_matches:
+            win_e = lm["entry1_id"] if lm["winner_side"] == 1 else lm["entry2_id"]
+            lose_e = lm["entry2_id"] if lm["winner_side"] == 1 else lm["entry1_id"]
+            assert pl_by_entry[win_e] < pl_by_entry[lose_e], (
+                f"Losers winner placed {pl_by_entry[win_e]} behind loser {pl_by_entry[lose_e]}!"
+            )
+
+        # Also verify Top 2..8 of this Seasonal got "Winter Finalist '26" and #1 got "Winter Winner '26" (and #9 got none!)
+        titles_w26 = conn.execute(
+            "SELECT title_text, placement FROM player_titles WHERE career_id = ? AND tournament_name = 'BRZ Winter Championship 2026'",
+            (cid,),
+        ).fetchall()
+        assert len(titles_w26) == 8
+        assert sum(1 for x in titles_w26 if x["title_text"] == "Winter Winner '26") == 1
+        assert sum(1 for x in titles_w26 if x["title_text"] == "Winter Finalist '26") == 7
+
+    # --- 3. SYNCHRONOUS PHASE-BY-PHASE BRACKET PROGRESSION ---
+    with db_mod.get_conn() as conn:
+        npcs_15 = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_user = 0 LIMIT 15", (cid,)
+        ).fetchall()
+        cur = conn.execute(
+            """
+            INSERT INTO tournaments (
+                career_id, season, week, event_date, name, tier, mode, format, region,
+                bracket_size, prize_pool, points_pool, best_of_early, best_of_finals
+            ) VALUES (?, 1, 9, '2026-03-01', 'Sync Phase DE Cup', 'seasonal', '1v1', 'double_elimination', 'BRZ', 16, 10000, 300, 3, 5)
+            """,
+            (cid,),
+        )
+        tid_sync = cur.lastrowid
+        entries_16 = [(tid_sync, 1, uid, "ZatchV13")] + [(tid_sync, i + 2, npcs_15[i]["id"], npcs_15[i]["name"]) for i in range(15)]
+        conn.executemany(
+            "INSERT INTO tournament_entries (tournament_id, seed, player_id, entry_name) VALUES (?, ?, ?, ?)",
+            entries_16,
+        )
+        e16 = conn.execute("SELECT id, seed FROM tournament_entries WHERE tournament_id = ? ORDER BY seed ASC", (tid_sync,)).fetchall()
+        generate_bracket(conn, tid_sync, cid, "1v1", "double_elimination", {x["seed"]: x["id"] for x in e16}, 3, 5)
+        auto_simulate_cpu_series(conn, tid_sync)
+
+    # Phase 1: BEFORE user plays W1, ZERO matches in Phase 2+ should be completed!
+    det0 = client.get(f"/api/careers/{cid}/tournaments/{tid_sync}?view=all").json()
+    assert det0["phase_progress"]["current_phase"] == 1
+    assert det0["user_active_series"] is not None
+    assert all(s["status"] == "pending" for s in det0["series"] if s["phase_seq"] >= 2)
+    assert all(s["status"] == "ready" for s in det0["series"] if s["phase_seq"] == 1)
+
+    # User WINS W1 (Phase 1) -> Phase 1 completes, Phase 2 (W2 + L1) becomes live, Phase 3+ STILL pending!
+    s_w1_id = det0["user_active_series"]["series_id"]
+    for _ in range(2):
+        client.post(f"/api/careers/{cid}/series/{s_w1_id}/record-game", json={"winner_side": 1, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 140})
+    det1 = client.get(f"/api/careers/{cid}/tournaments/{tid_sync}?view=all").json()
+    assert det1["phase_progress"]["current_phase"] == 2
+    assert all(s["status"] == "completed" for s in det1["series"] if s["phase_seq"] == 1)
+    assert all(s["status"] == "ready" for s in det1["series"] if s["phase_seq"] == 2)
+    assert all(s["status"] == "pending" for s in det1["series"] if s["phase_seq"] >= 3)
+
+    # User LOSES W2 (Phase 2) -> drops to L2 (Phase 3) -> Phase 2 completes, Phase 3 (L2) opens, Phase 4+ STILL pending!
+    s_w2_id = det1["user_active_series"]["series_id"]
+    for _ in range(2):
+        client.post(f"/api/careers/{cid}/series/{s_w2_id}/record-game", json={"winner_side": 2, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 150})
+    det2 = client.get(f"/api/careers/{cid}/tournaments/{tid_sync}?view=all").json()
+    assert det2["phase_progress"]["current_phase"] == 3
+    assert all(s["status"] == "completed" for s in det2["series"] if s["phase_seq"] <= 2)
+    assert all(s["status"] == "pending" for s in det2["series"] if s["phase_seq"] >= 5)
+
+    # User LOSES L2 (Phase 3) -> ELIMINATED! Tournament PAUSES at Phase 4 for spectator controls!
+    s_l2_id = det2["user_active_series"]["series_id"]
+    s_l2_brief = client.get(f"/api/careers/{cid}/series/{s_l2_id}").json()
+    opp_side = 2 if s_l2_brief["user_side"] == 1 else 1
+    for _ in range(2):
+        client.post(f"/api/careers/{cid}/series/{s_l2_id}/record-game", json={"winner_side": opp_side, "map_name": "Small Brawlhalla", "stocks_remaining": 2, "duration_seconds": 150})
+    det3 = client.get(f"/api/careers/{cid}/tournaments/{tid_sync}?view=all").json()
+    assert det3["tournament"]["status"] == "in_progress"
+    assert det3["phase_progress"]["can_advance_phase"] is True
+    assert det3["phase_progress"]["user_eliminated"] is True
+    assert det3["phase_progress"]["current_phase"] == 4
+
+    # Advance +1 Phase -> ONLY Phase 4 completes, tournament still in progress at Phase 5!
+    adv_p = client.post(f"/api/careers/{cid}/tournaments/{tid_sync}/advance-phase").json()
+    assert adv_p["simulated_series"] > 0 and adv_p["tournament_completed"] is False
+    det4 = client.get(f"/api/careers/{cid}/tournaments/{tid_sync}?view=all").json()
+    assert det4["phase_progress"]["current_phase"] == 5
+
+    # Simulate Rest -> crowns champion!
+    sim_r = client.post(f"/api/careers/{cid}/tournaments/{tid_sync}/simulate-rest").json()
+    assert sim_r["tournament_completed"] is True
+
+    # --- 4. FRIEND 2v2 INVITES AUTO-EXPIRE ON NEXT DAY ---
+    with db_mod.get_conn() as conn:
+        f_npc = conn.execute("SELECT id, name FROM players WHERE career_id = ? AND is_user = 0 AND region = 'BRZ' LIMIT 1", (cid,)).fetchone()
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO friends (career_id, player_id, friendship_level, is_online_today, status_text, online_refreshed_date, wants_2v2_today, added_date)
+            VALUES (?, ?, 2, 1, 'Online • Te chamou p/ Ranked 2v2!', '2026-01-05', 1, '2026-01-05')
+            """,
+            (cid, f_npc["id"]),
+        )
+        inv_cur = conn.execute(
+            """
+            INSERT INTO inbox_messages (career_id, season, week, event_date, category, title, body, payload_json, status, created_at)
+            VALUES (?, 1, 1, '2026-01-05', 'friend_2v2_invite', 'Convite 2v2 Antigo', 'Bora 2v2!', '{}', 'unread', '2026-01-05T10:00:00')
+            """,
+            (cid,),
+        )
+        old_inv_id = inv_cur.lastrowid
+
+    adv_next = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1})
+    assert adv_next.status_code == 200
+    with db_mod.get_conn() as conn:
+        inv_after = conn.execute("SELECT status FROM inbox_messages WHERE id = ?", (old_inv_id,)).fetchone()
+        assert inv_after["status"] == "expired", f"Expected expired friend invite, got {inv_after['status']}"
+
+    # --- 5. SECRET FEATURE: ZATTANA (BRYNN 76/79, DUO HIDDEN POTENTIAL, GEMINI CHAT, GIRLFRIEND, ORG ENERGY BUFF) ---
+    with db_mod.get_conn() as conn:
+        z_row = conn.execute(
+            "SELECT id, name, main_legend, overall, potential, region FROM players WHERE career_id = ? AND brawlhalla_id = 999000777",
+            (cid,),
+        ).fetchone()
+        assert z_row is not None
+        assert z_row["name"] == "Zattana"
+        assert z_row["main_legend"] == "Brynn"
+        assert z_row["overall"] == 76 and z_row["potential"] == 79
+        z_pid = z_row["id"]
+
+        # Boost user to 92 OVR BEFORE forming Duo with Zattana -> Zattana MUST stay at 76/79 while locked!
+        conn.execute("UPDATE players SET overall = 92, potential = 96, neutral = 92, punish = 92, edgeguard = 92, mental = 92, teamplay = 92 WHERE id = ?", (uid,))
+        conn.execute("UPDATE careers SET cash = 200000 WHERE id = ?", (cid,))
+
+    z_prof_locked = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
+    assert z_prof_locked["player"]["overall"] == 76 and z_prof_locked["player"]["potential"] == 79
+    assert z_prof_locked["secret_relationship"]["secret_potential_unlocked"] is False
+
+    # Form Duo with Zattana -> UNLOCKS SECRET POTENTIAL -> Zattana OVR IMMEDIATELY mirrors user's 92 OVR!
+    duo_z = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": z_pid, "role": "camp"}).json()
+    assert duo_z["accepted"] is True and duo_z["zattana_potential_unlocked"] is True
+    z_prof_unlocked = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
+    assert z_prof_unlocked["player"]["overall"] == 92
+    assert z_prof_unlocked["player"]["potential"] >= 96
+    assert z_prof_unlocked["secret_relationship"]["secret_potential_unlocked"] is True
+
+    # Raise user to 96 OVR via HackTools -> Zattana AUTOMATICALLY accompanies to 96 OVR!
+    assert client.post(f"/api/careers/{cid}/profile/hacktools", json={"overall": 96, "potential": 99}).status_code == 200
+    z_prof_96 = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
+    assert z_prof_96["player"]["overall"] == 96
+
+    # Chat with Zattana + Life Interactions + Pedir em Namoro (Girlfriend!)
+    chat_res = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Oi Zattana! Adorei jogar 2v2 com a sua Brynn!"}).json()
+    assert chat_res["ok"] is True and len(chat_res["reply_message"]["content"]) > 10
+    date_res = client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "coffee_date"}).json()
+    assert date_res["ok"] is True and date_res["relationship"]["can_confess"] is True
+    conf_res = client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "confess"}).json()
+    assert conf_res["ok"] is True and conf_res["relationship"]["is_dating"] is True
+    assert conf_res["relationship"]["relationship_stage"] == "girlfriend"
+
+    # User's own profile now reflects secret Girlfriend!
+    u_prof_gf = client.get(f"/api/careers/{cid}/players/{uid}/profile").json()
+    assert u_prof_gf["partner_romance"] is not None and u_prof_gf["partner_romance"]["name"] == "Zattana"
+
+    # Recruit Zattana to user's ORG -> Faster Energy Recovery (+12/day extra + 45 on Rest!)
+    assert client.post(f"/api/careers/{cid}/org/create", json={"name": "Zattana Club", "tag": "ZTN", "color_hex": "#ec4899", "region": "BRZ"}).status_code == 200
+    sign_z = client.post(f"/api/careers/{cid}/org/sign", json={"target_player_id": z_pid, "prize_cut_pct": 15, "weeks_total": 16}).json()
+    assert sign_z["accepted"] is True
+
+    dash_z = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_z["career"]["zattana_org_energy_buff"] is True
+    assert dash_z["career"]["daily_energy_recovery"] >= 22
+
+    # Drop energy to 50% and advance 1 day -> MUST recover at least +22 energy (50 -> 72+)!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET energy = 50 WHERE id = ?", (cid,))
+    assert client.post(f"/api/careers/{cid}/advance-day", json={"days": 1}).status_code == 200
+    dash_after_e = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_after_e["career"]["energy"] >= 72, f"Expected >=72 energy with Zattana ORG buff, got {dash_after_e['career']['energy']}"
+
+    # Gemini Config API (save, mask hint, clear)
+    g_save = client.post("/api/ai/gemini-config", json={"api_key": "AIzaSyTestFakeKey1234", "model": "gemini-2.5-flash"}).json()
+    assert g_save["configured"] is True and g_save["key_hint"] == "AIza••••1234"
+    g_clear = client.post("/api/ai/gemini-config", json={"api_key": ""}).json()
+    assert g_clear["configured"] is False
+
+
+
 
 
 

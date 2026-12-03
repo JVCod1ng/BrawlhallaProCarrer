@@ -474,7 +474,7 @@ def _simulate_npc_evolution(
                COALESCE(o.training_bonus_pct, 0) AS org_train
         FROM players p
         LEFT JOIN organizations o ON o.id = p.organization_id
-        WHERE p.career_id = ? AND p.is_user = 0
+        WHERE p.career_id = ? AND p.is_user = 0 AND COALESCE(p.brawlhalla_id, 0) != 999000777
           AND (
               p.is_retired_legend = 1
               OR p.overall >= 82

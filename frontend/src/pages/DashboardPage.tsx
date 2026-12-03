@@ -8,7 +8,9 @@ import {
   Dumbbell,
   Flame,
   Gamepad2,
+  Heart,
   Mail,
+  MessageCircle,
   Radio,
   SkipForward,
   Sparkles,
@@ -31,6 +33,7 @@ import {
 } from "recharts";
 import { api } from "../api/client";
 import { DuoInteractionsPanel } from "../components/DuoInteractionsPanel";
+import { ZattanaChatModal } from "../components/ZattanaChatModal";
 import {
   BotDiffBadge,
   LegendAvatar,
@@ -67,6 +70,7 @@ export function DashboardPage({
   onNotify: (msg: string, kind?: "ok" | "err") => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const [zattanaChatOpen, setZattanaChatOpen] = useState(false);
   const { career, user, active_duo, active_contract, active_series, next_event, schedule, news } = data;
   const upcomingEvents = data.upcoming_events ?? schedule;
   const pendingCampInvites = data.pending_camp_invites ?? [];
@@ -359,9 +363,23 @@ export function DashboardPage({
               </div>
 
               <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="rounded bg-[#162738] border border-[#29435c] px-2.5 py-1.5 flex items-center justify-between">
+                <div
+                  title={
+                    career.zattana_org_energy_buff
+                      ? `Energia recarrega mais rápido (+${career.daily_energy_recovery ?? 22}/dia — Buff ORG Zattana!)`
+                      : `Recuperação diária: +${career.daily_energy_recovery ?? 10}/dia`
+                  }
+                  className={`rounded bg-[#162738] border px-2.5 py-1.5 flex items-center justify-between ${
+                    career.zattana_org_energy_buff ? "border-emerald-400/70" : "border-[#29435c]"
+                  }`}
+                >
                   <span className="text-[#8ba5bf] flex items-center gap-1">
                     <Zap className="w-3.5 h-3.5 text-emerald-400" /> Energia
+                    {career.zattana_org_energy_buff && (
+                      <span className="text-[9px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-400/40 rounded px-1">
+                        +⚡
+                      </span>
+                    )}
                   </span>
                   <span className="font-num text-white">{career.energy}%</span>
                 </div>
@@ -830,13 +848,26 @@ export function DashboardPage({
                   </div>
                 ) : (
                   <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#1e3246]">
-                    <button
-                      type="button"
-                      onClick={() => onOpenProfile?.(f.player_id)}
-                      className="text-[11px] text-[#7ae4e7] hover:underline cursor-pointer"
-                    >
-                      Ver Perfil
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenProfile?.(f.player_id)}
+                        className="text-[11px] text-[#7ae4e7] hover:underline cursor-pointer"
+                      >
+                        Ver Perfil
+                      </button>
+                      {f.is_zattana && (
+                        <button
+                          type="button"
+                          onClick={() => setZattanaChatOpen(true)}
+                          title="Abrir Chat Privado com Zattana (Gemini)"
+                          className="rounded bg-gradient-to-r from-[#9333ea] to-[#ec4899] px-2 py-0.5 text-[10px] font-bold text-white inline-flex items-center gap-1 cursor-pointer hover:brightness-110"
+                        >
+                          {f.is_dating ? <Heart className="w-2.5 h-2.5 fill-white" /> : <MessageCircle className="w-2.5 h-2.5" />}
+                          Chat
+                        </button>
+                      )}
+                    </div>
                     <button
                       type="button"
                       disabled={busy || !f.is_online || rankedLeft <= 0}
@@ -950,6 +981,14 @@ export function DashboardPage({
           </div>
         </Panel>
       </div>
+      {zattanaChatOpen && (
+        <ZattanaChatModal
+          careerId={career.id}
+          onClose={() => setZattanaChatOpen(false)}
+          onUpdated={onReload}
+          onNotify={onNotify}
+        />
+      )}
     </div>
   );
 }

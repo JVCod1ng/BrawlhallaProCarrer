@@ -15,9 +15,12 @@ from app.data.maps import TOURNAMENT_MAPS_1V1, TOURNAMENT_MAPS_2V2
 from app.db.database import get_conn
 from app.engine.brackets import (
     auto_simulate_cpu_series,
+    compute_series_phase,
+    format_placement_label,
     record_game_and_advance,
     simulate_series_remaining,
 )
+from app.engine.profiles import build_official_title_spec
 from app.engine.difficulty import chemistry_to_bot_modifier, overall_to_bot_difficulty
 from app.engine.map_striking import apply_map_strike_action, get_or_init_strike_state
 from app.engine.meta_2v2 import (
@@ -133,11 +136,77 @@ def list_tournaments(career_id: int) -> dict:
     }
 
 
+@router.post("/tournaments/{tournament_id}/advance-phase")
+def advance_tournament_phase_endpoint(career_id: int, tournament_id: int) -> dict:
+    """Advances a tournament synchronously by ONE wave/phase (for watching eliminated brackets unfold step-by-step)."""
+    with get_conn() as conn:
+        t = conn.execute(
+            "SELECT * FROM tournaments WHERE id = ? AND career_id = ?", (tournament_id, career_id)
+        ).fetchone()
+        if not t:
+            raise HTTPException(status_code=404, detail="Torneio não encontrado")
+        if t["status"] == "completed":
+            return {"ok": True, "simulated_series": 0, "tournament_completed": True}
+        user_ready = conn.execute(
+            """
+            SELECT id, round_label FROM series
+            WHERE tournament_id = ? AND involves_user = 1 AND status IN ('ready', 'in_progress')
+            LIMIT 1
+            """,
+            (tournament_id,),
+        ).fetchone()
+        if user_ready:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Você ainda tem uma partida ativa ({user_ready['round_label']}). Jogue ou simule sua partida antes de avançar a fase!",
+            )
+        sim_n = auto_simulate_cpu_series(conn, tournament_id, mode="one_phase")
+        t_after = conn.execute("SELECT status FROM tournaments WHERE id = ?", (tournament_id,)).fetchone()
+    return {
+        "ok": True,
+        "simulated_series": sim_n,
+        "tournament_completed": bool(t_after and t_after["status"] == "completed"),
+    }
+
+
+@router.post("/tournaments/{tournament_id}/simulate-rest")
+def simulate_tournament_rest_endpoint(career_id: int, tournament_id: int) -> dict:
+    """Simulates all remaining CPU phases of a tournament to completion (once user is eliminated)."""
+    with get_conn() as conn:
+        t = conn.execute(
+            "SELECT * FROM tournaments WHERE id = ? AND career_id = ?", (tournament_id, career_id)
+        ).fetchone()
+        if not t:
+            raise HTTPException(status_code=404, detail="Torneio não encontrado")
+        if t["status"] == "completed":
+            return {"ok": True, "simulated_series": 0, "tournament_completed": True}
+        user_ready = conn.execute(
+            """
+            SELECT id, round_label FROM series
+            WHERE tournament_id = ? AND involves_user = 1 AND status IN ('ready', 'in_progress')
+            LIMIT 1
+            """,
+            (tournament_id,),
+        ).fetchone()
+        if user_ready:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Você ainda está vivo no torneio ({user_ready['round_label']})! Jogue ou simule sua partida primeiro.",
+            )
+        sim_n = auto_simulate_cpu_series(conn, tournament_id, mode="all")
+        t_after = conn.execute("SELECT status FROM tournaments WHERE id = ?", (tournament_id,)).fetchone()
+    return {
+        "ok": True,
+        "simulated_series": sim_n,
+        "tournament_completed": bool(t_after and t_after["status"] == "completed"),
+    }
+
+
 @router.get("/tournaments/{tournament_id}")
 def get_tournament_bracket(
     career_id: int,
     tournament_id: int,
-    view: str = Query(default="top16"),  # my_path | top16 | round | all
+    view: str = Query(default="top16"),  # my_path | top16 | round | live_phase | all
     section: Optional[str] = Query(default=None),
     round_num: Optional[int] = Query(default=None),
     search: Optional[str] = Query(default=None),
@@ -145,11 +214,12 @@ def get_tournament_bracket(
     entries_page_size: int = Query(default=50, ge=10, le=200),
 ) -> dict:
     """
-    Start.gg-style scalable bracket inspector for 16..1024-entry tournaments:
-      - view=my_path: user's complete run through the bracket (Pools -> Finals)
-      - view=top16:   Top 16 / Finals visual tree (or entire bracket if <= 16 entries)
-      - view=round:   specific phase/round (e.g. Winners R1..WF or Losers R1..LF) + instant player search
-      - view=all:     full raw series list (recommended only for small brackets)
+    Challengermode-style scalable synchronous bracket inspector for 8..1024-entry tournaments:
+      - view=my_path:    user's complete run through the bracket (Pools -> Finals)
+      - view=top16:      Top 16 / Finals visual tree (or entire bracket if <= 16 entries)
+      - view=live_phase: matches unfolding right now in the active synchronous phase
+      - view=round:      specific phase/round (e.g. Winners R1..WF or Losers R1..LF) + instant player search
+      - view=all:        full raw series list (recommended only for small brackets)
     """
     with get_conn() as conn:
         t = conn.execute(
@@ -165,6 +235,7 @@ def get_tournament_bracket(
             "SELECT COUNT(*) FROM tournament_entries WHERE tournament_id = ?", (tournament_id,)
         ).fetchone()[0]
         bracket_size = int(total_entries) if total_entries > 0 else int(t["bracket_size"] or 16)
+        fmt = t["format"]
 
         # Rounds summary across the whole tournament (fast SQL GROUP BY)
         rounds_rows = conn.execute(
@@ -174,6 +245,8 @@ def get_tournament_bracket(
                    MIN(round_label) AS round_label,
                    COUNT(*) AS match_count,
                    SUM(CASE WHEN status IN ('completed', 'skipped') THEN 1 ELSE 0 END) AS completed_count,
+                   SUM(CASE WHEN status IN ('ready', 'in_progress') THEN 1 ELSE 0 END) AS ready_count,
+                   SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
                    MAX(involves_user) AS user_in_round
             FROM series
             WHERE tournament_id = ?
@@ -188,17 +261,85 @@ def get_tournament_bracket(
             """,
             (tournament_id,),
         ).fetchall()
-        rounds_summary = [
-            {
-                "section": r["section"],
-                "round_num": r["round_num"],
-                "round_label": r["round_label"],
-                "match_count": r["match_count"],
-                "completed_count": r["completed_count"],
-                "user_in_round": bool(r["user_in_round"]),
-            }
-            for r in rounds_rows
-        ]
+
+        rounds_summary = []
+        phase_buckets: dict[int, dict] = {}
+        total_series_cnt = 0
+        completed_series_cnt = 0
+        for r in rounds_rows:
+            p_seq = compute_series_phase(fmt, bracket_size, r["section"], r["round_num"])
+            m_cnt = int(r["match_count"] or 0)
+            c_cnt = int(r["completed_count"] or 0)
+            rd_cnt = int(r["ready_count"] or 0)
+            pd_cnt = int(r["pending_count"] or 0)
+            if r["section"] != "grand_final_reset" or rd_cnt > 0 or c_cnt > 0:
+                total_series_cnt += m_cnt
+                completed_series_cnt += c_cnt
+            if c_cnt >= m_cnt and m_cnt > 0:
+                r_status = "completed"
+            elif rd_cnt > 0 or c_cnt > 0:
+                r_status = "live"
+            else:
+                r_status = "upcoming"
+            rounds_summary.append(
+                {
+                    "section": r["section"],
+                    "round_num": r["round_num"],
+                    "round_label": r["round_label"],
+                    "phase_seq": p_seq,
+                    "match_count": m_cnt,
+                    "completed_count": c_cnt,
+                    "ready_count": rd_cnt,
+                    "pending_count": pd_cnt,
+                    "status": r_status,
+                    "user_in_round": bool(r["user_in_round"]),
+                }
+            )
+            if r["section"] == "grand_final_reset" and rd_cnt == 0 and c_cnt == 0:
+                continue
+            b = phase_buckets.setdefault(
+                p_seq,
+                {
+                    "phase_seq": p_seq,
+                    "labels": [],
+                    "match_count": 0,
+                    "completed_count": 0,
+                    "ready_count": 0,
+                    "user_in_phase": False,
+                },
+            )
+            b["labels"].append(r["round_label"])
+            b["match_count"] += m_cnt
+            b["completed_count"] += c_cnt
+            b["ready_count"] += rd_cnt
+            if r["user_in_round"]:
+                b["user_in_phase"] = True
+
+        phases_timeline = []
+        active_phase_seq: Optional[int] = None
+        for p_seq in sorted(phase_buckets.keys()):
+            b = phase_buckets[p_seq]
+            if b["completed_count"] >= b["match_count"] and b["match_count"] > 0:
+                p_st = "completed"
+            elif b["ready_count"] > 0 or b["completed_count"] > 0:
+                p_st = "live"
+                if active_phase_seq is None:
+                    active_phase_seq = p_seq
+            else:
+                p_st = "upcoming"
+            phases_timeline.append(
+                {
+                    "phase_seq": p_seq,
+                    "label": " + ".join(b["labels"]),
+                    "match_count": b["match_count"],
+                    "completed_count": b["completed_count"],
+                    "ready_count": b["ready_count"],
+                    "status": p_st,
+                    "user_in_phase": b["user_in_phase"],
+                }
+            )
+        if active_phase_seq is None and phases_timeline:
+            active_phase_seq = phases_timeline[-1]["phase_seq"]
 
         val_1v1_ids = get_live_valhallan_player_ids(conn, career_id) if t["mode"] == "1v1" else set()
         val_2v2_ids = get_live_valhallan_duo_ids(conn, career_id) if t["mode"] == "2v2" else set()
@@ -216,11 +357,15 @@ def get_tournament_bracket(
             is_val = bool(player_id and int(player_id) in val_1v1_ids)
             return rank_info_dict(elo_1v1 or 1500, wins_1v1 or 0, is_valhallan_override=is_val)["icon_url"]
 
+        ev_dt = t["event_date"]
+        t_year = int(str(ev_dt)[:4]) if (ev_dt and len(str(ev_dt)) >= 4 and str(ev_dt)[:4].isdigit()) else (2025 + int(t["season"] or 1))
+        t_skey = t["series_key"] if "series_key" in t.keys() else None
+
         # Locate user's entry + active match in this tournament
         user_entry_row = conn.execute(
             """
             SELECT te.*,
-                   p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
+                   p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins, p.main_legend AS p_leg, p.overall AS p_ovr,
                    d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
                    tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10
             FROM tournament_entries te
@@ -235,18 +380,24 @@ def get_tournament_bracket(
             (tournament_id, user_id, user_id, user_id, user_id, user_id, user_id),
         ).fetchone()
         user_entry = None
+        user_active_series_card = None
         if user_entry_row:
             active_u_series = conn.execute(
                 """
-                SELECT id, round_label, bracket_section, round_num
+                SELECT id, round_label, bracket_section, round_num, best_of, score1, score2, entry1_id, entry2_id
                 FROM series
                 WHERE tournament_id = ? AND involves_user = 1 AND status IN ('ready', 'in_progress')
                 ORDER BY id ASC LIMIT 1
                 """,
                 (tournament_id,),
             ).fetchone()
+            u_pl = user_entry_row["final_placement"]
+            u_title_spec = build_official_title_spec(t["name"], t["tier"], t["mode"], int(u_pl), t_year, series_key=t_skey) if u_pl else None
             user_entry = {
                 **dict(user_entry_row),
+                "placement_label": format_placement_label(u_pl, bracket_size, fmt) if u_pl else None,
+                "earned_title": u_title_spec[0] if u_title_spec else None,
+                "earned_title_color": u_title_spec[1] if u_title_spec else None,
                 "rank_icon": entry_rank_icon(
                     user_entry_row["player_id"], user_entry_row["p_elo"], user_entry_row["p_wins"],
                     user_entry_row["duo_id"], user_entry_row["d_elo"], user_entry_row["d_wins"],
@@ -256,7 +407,55 @@ def get_tournament_bracket(
                 ),
                 "active_series_id": active_u_series["id"] if active_u_series else None,
                 "current_round_label": active_u_series["round_label"] if active_u_series else None,
+                "current_phase_seq": (
+                    compute_series_phase(fmt, bracket_size, active_u_series["bracket_section"], active_u_series["round_num"])
+                    if active_u_series
+                    else None
+                ),
             }
+            if active_u_series:
+                opp_eid = active_u_series["entry2_id"] if active_u_series["entry1_id"] == user_entry_row["id"] else active_u_series["entry1_id"]
+                opp_row = conn.execute(
+                    """
+                    SELECT te.entry_name, te.seed, p.main_legend AS p_leg, p.overall AS p_ovr, p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
+                           d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
+                           tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10,
+                           te.player_id, te.duo_id, te.trio_id
+                    FROM tournament_entries te
+                    LEFT JOIN players p ON p.id = te.player_id
+                    LEFT JOIN duos d ON d.id = te.duo_id
+                    LEFT JOIN trios tr ON tr.id = te.trio_id
+                    WHERE te.id = ?
+                    """,
+                    (opp_eid,),
+                ).fetchone() if opp_eid else None
+                user_active_series_card = {
+                    "series_id": active_u_series["id"],
+                    "round_label": active_u_series["round_label"],
+                    "bracket_section": active_u_series["bracket_section"],
+                    "best_of": active_u_series["best_of"],
+                    "score1": active_u_series["score1"],
+                    "score2": active_u_series["score2"],
+                    "user_name": user_entry_row["entry_name"],
+                    "user_seed": user_entry_row["seed"],
+                    "user_rank_icon": user_entry["rank_icon"],
+                    "user_portrait": legend_portrait_url(user_entry_row["p_leg"]) if user_entry_row["p_leg"] else None,
+                    "opponent_name": opp_row["entry_name"] if opp_row else "TBD",
+                    "opponent_seed": opp_row["seed"] if opp_row else None,
+                    "opponent_ovr": opp_row["p_ovr"] if opp_row else None,
+                    "opponent_portrait": legend_portrait_url(opp_row["p_leg"]) if (opp_row and opp_row["p_leg"]) else None,
+                    "opponent_rank_icon": (
+                        entry_rank_icon(
+                            opp_row["player_id"], opp_row["p_elo"], opp_row["p_wins"],
+                            opp_row["duo_id"], opp_row["d_elo"], opp_row["d_wins"],
+                            bool(opp_row["d_md10"]) if opp_row["duo_id"] else True,
+                            opp_row["trio_id"], opp_row["t_elo"], opp_row["t_wins"],
+                            bool(opp_row["t_md10"]) if opp_row["trio_id"] else True,
+                        )
+                        if opp_row
+                        else None
+                    ),
+                }
 
         # Filter series according to view/search
         order_clause = """
@@ -272,10 +471,12 @@ def get_tournament_bracket(
             SELECT s.*,
                    e1.entry_name AS entry1_name, e1.seed AS entry1_seed,
                    e1.player_id AS e1_pid, p1.elo_1v1 AS e1_p_elo, p1.wins_1v1 AS e1_p_wins,
+                   p1.main_legend AS e1_p_leg, p1.overall AS e1_p_ovr,
                    e1.duo_id AS e1_did, d1.elo_2v2 AS e1_d_elo, d1.wins AS e1_d_wins, d1.md10_completed AS e1_d_md10,
                    e1.trio_id AS e1_tid, tr1.elo_3v3 AS e1_t_elo, tr1.wins AS e1_t_wins, tr1.md10_completed AS e1_t_md10,
                    e2.entry_name AS entry2_name, e2.seed AS entry2_seed,
                    e2.player_id AS e2_pid, p2.elo_1v1 AS e2_p_elo, p2.wins_1v1 AS e2_p_wins,
+                   p2.main_legend AS e2_p_leg, p2.overall AS e2_p_ovr,
                    e2.duo_id AS e2_did, d2.elo_2v2 AS e2_d_elo, d2.wins AS e2_d_wins, d2.md10_completed AS e2_d_md10,
                    e2.trio_id AS e2_tid, tr2.elo_3v3 AS e2_t_elo, tr2.wins AS e2_t_wins, tr2.md10_completed AS e2_t_md10
             FROM series s
@@ -307,10 +508,23 @@ def get_tournament_bracket(
                 f"{base_select} WHERE s.tournament_id = ? AND s.involves_user = 1 {order_clause}",
                 (tournament_id,),
             ).fetchall()
+        elif view == "live_phase":
+            # Fetch all matches belonging to the currently active synchronous phase (e.g. W2 + L1 together!)
+            matching_rounds = [r for r in rounds_summary if r["phase_seq"] == active_phase_seq]
+            if matching_rounds:
+                conds = " OR ".join("(s.bracket_section = ? AND s.round_num = ?)" for _ in matching_rounds)
+                params_lp: list = [tournament_id]
+                for mr in matching_rounds:
+                    params_lp.extend([mr["section"], mr["round_num"]])
+                series_rows = conn.execute(
+                    f"{base_select} WHERE s.tournament_id = ? AND ({conds}) {order_clause} LIMIT 260",
+                    params_lp,
+                ).fetchall()
+            else:
+                series_rows = []
         elif view == "round":
             target_sec = section or "winners"
             if round_num is None:
-                # Default to first round of selected section
                 matching = [r for r in rounds_summary if r["section"] == target_sec]
                 target_rn = matching[0]["round_num"] if matching else 1
             else:
@@ -339,7 +553,7 @@ def get_tournament_bracket(
             else:
                 w_rounds = [r["round_num"] for r in rounds_summary if r["section"] == "winners"]
                 l_rounds = [r["round_num"] for r in rounds_summary if r["section"] == "losers"]
-                w_keep = 3 if t["format"] == "single_elimination" else 4
+                w_keep = 3 if fmt == "single_elimination" else 4
                 min_w = w_rounds[-w_keep] if len(w_rounds) >= w_keep else (w_rounds[0] if w_rounds else 1)
                 min_l = l_rounds[-6] if len(l_rounds) >= 6 else (l_rounds[0] if l_rounds else 1)
                 series_rows = conn.execute(
@@ -359,8 +573,13 @@ def get_tournament_bracket(
         series_list = []
         for s in series_rows:
             sd = dict(s)
+            sd["phase_seq"] = compute_series_phase(fmt, bracket_size, s["bracket_section"], s["round_num"])
             sd["entry1_name"] = sd.get("entry1_name") or "TBD"
             sd["entry2_name"] = sd.get("entry2_name") or "TBD"
+            sd["entry1_portrait"] = legend_portrait_url(s["e1_p_leg"]) if s["e1_p_leg"] else None
+            sd["entry2_portrait"] = legend_portrait_url(s["e2_p_leg"]) if s["e2_p_leg"] else None
+            sd["entry1_ovr"] = s["e1_p_ovr"]
+            sd["entry2_ovr"] = s["e2_p_ovr"]
             sd["entry1_rank_icon"] = (
                 entry_rank_icon(
                     s["e1_pid"], s["e1_p_elo"], s["e1_p_wins"],
@@ -401,7 +620,7 @@ def get_tournament_bracket(
         entry_rows = conn.execute(
             f"""
             SELECT te.*,
-                   p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
+                   p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins, p.main_legend AS p_leg, p.overall AS p_ovr,
                    d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
                    tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10
             FROM tournament_entries te
@@ -418,6 +637,13 @@ def get_tournament_bracket(
         entries = []
         for r in entry_rows:
             ed = dict(r)
+            pl_val = r["final_placement"]
+            ed["placement_label"] = format_placement_label(pl_val, bracket_size, fmt) if pl_val else "Vivo"
+            t_spec = build_official_title_spec(t["name"], t["tier"], t["mode"], int(pl_val), t_year, series_key=t_skey) if pl_val else None
+            ed["earned_title"] = t_spec[0] if t_spec else None
+            ed["earned_title_color"] = t_spec[1] if t_spec else None
+            ed["legend_portrait"] = legend_portrait_url(r["p_leg"]) if r["p_leg"] else None
+            ed["overall"] = r["p_ovr"]
             ed["rank_icon"] = entry_rank_icon(
                 r["player_id"], r["p_elo"], r["p_wins"],
                 r["duo_id"], r["d_elo"], r["d_wins"],
@@ -427,15 +653,80 @@ def get_tournament_bracket(
             )
             entries.append(ed)
 
+        # Podium Top 3 when completed
+        podium = []
+        if t["status"] == "completed":
+            pod_rows = conn.execute(
+                """
+                SELECT te.id, te.entry_name, te.seed, te.final_placement, te.prize_won, te.points_won,
+                       te.player_id, p.main_legend AS p_leg, p.overall AS p_ovr,
+                       p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
+                       te.duo_id, d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
+                       te.trio_id, tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10
+                FROM tournament_entries te
+                LEFT JOIN players p ON p.id = te.player_id
+                LEFT JOIN duos d ON d.id = te.duo_id
+                LEFT JOIN trios tr ON tr.id = te.trio_id
+                WHERE te.tournament_id = ? AND te.final_placement IN (1, 2, 3)
+                ORDER BY te.final_placement ASC, te.seed ASC
+                LIMIT 3
+                """,
+                (tournament_id,),
+            ).fetchall()
+            for pr in pod_rows:
+                pspec = build_official_title_spec(t["name"], t["tier"], t["mode"], int(pr["final_placement"]), t_year, series_key=t_skey)
+                podium.append(
+                    {
+                        "id": pr["id"],
+                        "player_id": pr["player_id"],
+                        "entry_name": pr["entry_name"],
+                        "seed": pr["seed"],
+                        "placement": pr["final_placement"],
+                        "prize_won": pr["prize_won"],
+                        "points_won": pr["points_won"],
+                        "earned_title": pspec[0] if pspec else None,
+                        "earned_title_color": pspec[1] if pspec else None,
+                        "legend_portrait": legend_portrait_url(pr["p_leg"]) if pr["p_leg"] else None,
+                        "rank_icon": entry_rank_icon(
+                            pr["player_id"], pr["p_elo"], pr["p_wins"],
+                            pr["duo_id"], pr["d_elo"], pr["d_wins"],
+                            bool(pr["d_md10"]) if pr["duo_id"] else True,
+                            pr["trio_id"], pr["t_elo"], pr["t_wins"],
+                            bool(pr["t_md10"]) if pr["trio_id"] else True,
+                        ),
+                    }
+                )
+
     t_dict = dict(t)
     t_dict["bracket_size"] = bracket_size
     t_dict["total_players_count"] = bracket_size * 3 if t["mode"] == "3v3" else (bracket_size * 2 if t["mode"] == "2v2" else bracket_size)
+
+    user_has_active_match = bool(user_entry and user_entry.get("active_series_id"))
+    user_eliminated = bool(user_entry and user_entry.get("final_placement") and t["status"] != "completed")
+    active_phase_obj = next((p for p in phases_timeline if p["phase_seq"] == active_phase_seq), None)
+    can_advance_phase = bool(t["status"] != "completed" and not user_has_active_match)
+
+    phase_progress = {
+        "current_phase": active_phase_seq or 1,
+        "total_phases": len(phases_timeline),
+        "current_phase_label": active_phase_obj["label"] if active_phase_obj else "Finalizado",
+        "live_matches_count": active_phase_obj["ready_count"] if active_phase_obj else 0,
+        "completed_matches_count": completed_series_cnt,
+        "total_matches_count": max(1, total_series_cnt),
+        "progress_pct": 100 if t["status"] == "completed" else min(99, round((completed_series_cnt / max(1, total_series_cnt)) * 100)),
+        "can_advance_phase": can_advance_phase,
+        "user_eliminated": user_eliminated,
+    }
 
     return {
         "tournament": t_dict,
         "view": view,
         "rounds_summary": rounds_summary,
+        "phases_timeline": phases_timeline,
+        "phase_progress": phase_progress,
         "user_entry": user_entry,
+        "user_active_series": user_active_series_card,
+        "podium": podium,
         "series": series_list,
         "entries": entries,
         "total_entries": filtered_entries_total,

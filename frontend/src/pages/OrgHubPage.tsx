@@ -619,10 +619,17 @@ export function OrgHubPage({
                 <Palette className="w-3 h-3" style={{ color: org.color_hex }} /> Alterar Cor
               </button>
             </div>
-            <div className="text-xs text-[#9cb5cc] mt-0.5">
-              Elenco: <strong className="text-white font-num">{finances.roster_count}/{finances.roster_cap}</strong> •
-              Bônus de Treino: <strong className="text-[#3dd68c] font-num">+{org.training_bonus_pct}%</strong> •
-              Sinergia de ORG ativa para todos os duos internos!
+            <div className="text-xs text-[#9cb5cc] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+              <span>
+                Elenco: <strong className="text-white font-num">{finances.roster_count}/{finances.roster_cap}</strong> •
+                Bônus de Treino: <strong className="text-[#3dd68c] font-num">+{org.training_bonus_pct}%</strong> •
+                Sinergia de ORG ativa para todos os duos internos!
+              </span>
+              {data.zattana_energy_buff?.active && (
+                <span className="rounded bg-[#0f2e24] border border-[#10b981] px-2 py-0.5 text-[10px] font-bold text-[#6ee7b7]">
+                  ⚡ Buff Secreto (Zattana): Energia +{data.zattana_energy_buff.daily_bonus}/dia
+                </span>
+              )}
             </div>
           </div>
         </div>

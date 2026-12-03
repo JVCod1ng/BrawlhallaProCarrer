@@ -7,8 +7,10 @@ import {
   Coins,
   Crown,
   Flame,
+  Heart,
   Lock,
   Medal,
+  MessageCircle,
   Sparkles,
   Swords,
   Terminal,
@@ -18,9 +20,11 @@ import {
   UserPlus,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "../api/client";
 import { LegendAvatar, OvrBadge, Panel, PlayerNameTag, RankBanner, StatBar } from "../components/UiKit";
+import { ZattanaChatModal } from "../components/ZattanaChatModal";
 
 function TrophyMedallion({ iconKind, placement }: { iconKind: string; placement: number }) {
   const styles: Record<string, { bg: string; border: string; iconColor: string; label: string }> = {
@@ -108,6 +112,7 @@ export function PlayerProfilePage({
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [zattanaChatOpen, setZattanaChatOpen] = useState(false);
 
   // Secret HackTools (unlocked by clicking 7x on your own avatar!)
   const secretClickCount = useRef(0);
@@ -286,7 +291,17 @@ export function PlayerProfilePage({
     return <div className="p-10 text-center text-[#8fa9c2]">Carregando Perfil do Jogador...</div>;
   }
 
-  const { player: p, duos = [], trophies = [], official_titles = [], legend_mastery = [], recent_matches = [], relationship: rel } = data;
+  const {
+    player: p,
+    duos = [],
+    trophies = [],
+    official_titles = [],
+    legend_mastery = [],
+    recent_matches = [],
+    relationship: rel,
+    secret_relationship: secretRel,
+    partner_romance: partnerRomance,
+  } = data;
 
   return (
     <div className="space-y-6">
@@ -395,6 +410,30 @@ export function PlayerProfilePage({
                 <span className="rounded-md bg-[#0e1b28] border border-[#2c4a66] px-2.5 py-1 text-[#cfe4f5]">
                   {p.archetype} • {p.weapon1} / {p.weapon2}
                 </span>
+                {partnerRomance && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPlayerProfile(partnerRomance.player_id)}
+                    className="rounded-md bg-rose-950/70 border border-rose-400/70 px-2.5 py-1 text-rose-200 font-bold inline-flex items-center gap-1.5 hover:brightness-110 cursor-pointer"
+                  >
+                    <Heart className="w-3 h-3 fill-rose-400 text-rose-400" /> Namorando {partnerRomance.name}
+                  </button>
+                )}
+                {secretRel?.is_dating && (
+                  <span className="rounded-md bg-rose-950/70 border border-rose-400 px-2.5 py-1 text-rose-200 font-bold inline-flex items-center gap-1.5">
+                    <Heart className="w-3 h-3 fill-rose-400 text-rose-400" /> Namorada
+                  </span>
+                )}
+                {secretRel?.secret_potential_unlocked && (
+                  <span className="rounded-md bg-[#2a1c42] border border-[#c084fc] px-2.5 py-1 text-[#e9d5ff] font-bold inline-flex items-center gap-1">
+                    <Sparkles className="w-3 h-3 text-[#f5b935]" /> Potencial Oculto (Acompanha seu OVR)
+                  </span>
+                )}
+                {secretRel?.in_user_org && (
+                  <span className="rounded-md bg-[#0e2e23] border border-[#10b981] px-2.5 py-1 text-[#6ee7b7] font-bold inline-flex items-center gap-1">
+                    <Zap className="w-3 h-3 text-[#34d399]" /> ORG Buff: Energia +{secretRel.org_energy_bonus}/dia
+                  </span>
+                )}
               </div>
 
               {/* NPC Social & Competitive Action Bar */}
@@ -483,6 +522,18 @@ export function PlayerProfilePage({
                       </button>
                     )
                   )}
+
+                  {/* Secret Character Chat (Zattana — Powered with Gemini!) */}
+                  {secretRel?.can_chat && (
+                    <button
+                      type="button"
+                      onClick={() => setZattanaChatOpen(true)}
+                      className="rounded-lg bg-gradient-to-r from-[#9333ea] to-[#ec4899] hover:brightness-110 border border-pink-300/40 px-3.5 py-1.5 text-[11px] font-bold uppercase text-white inline-flex items-center gap-1.5 cursor-pointer shadow-lg transition"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      {secretRel.is_dating ? "Chat 💖 (Gemini)" : "Conversar (Gemini ✨)"}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -553,7 +604,7 @@ export function PlayerProfilePage({
           >
             {official_titles.length === 0 ? (
               <div className="rounded-lg bg-[#0f1c29] border border-[#233a50] p-4 text-xs text-[#8ba5bf] text-center">
-                Nenhum Título Oficial desbloqueado ainda. Chegue ao <strong>Top 8</strong> em um Seasonal (Winter, Spring, Summer, Autumn), Midseason LAN ou BCX!
+                Nenhum Título Oficial desbloqueado ainda. Chegue ao <strong>Top 8</strong> em Seasonals/Midseason (Winner #1, Finalist #2–#8) ou <strong>Top 32 na BCX</strong> (World Champion #1, Finalist #2–#32)!
               </div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -954,6 +1005,18 @@ export function PlayerProfilePage({
             </form>
           </div>
         </div>
+      )}
+
+      {zattanaChatOpen && (
+        <ZattanaChatModal
+          careerId={careerId}
+          onClose={() => setZattanaChatOpen(false)}
+          onUpdated={async () => {
+            await load();
+            await onReloadDashboard();
+          }}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

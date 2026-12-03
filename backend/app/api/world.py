@@ -53,6 +53,11 @@ from app.engine.ranks import (
     rank_info_dict,
     unranked_rank_info_dict,
 )
+from app.engine.relationships import (
+    get_zattana_relationship_summary,
+    perform_zattana_interaction,
+    send_zattana_chat_message,
+)
 from app.engine.season import create_ranked_series
 
 router = APIRouter(prefix="/api/careers/{career_id}", tags=["world"])
@@ -1191,6 +1196,41 @@ def get_inbox(career_id: int) -> list[dict]:
             d["payload"] = {}
         out.append(d)
     return out
+
+
+class ZattanaChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=600)
+
+
+class ZattanaActionRequest(BaseModel):
+    action: str  # coffee_date | private_sparring | watch_vods | send_gift | confess
+
+
+@router.get("/relationships/zattana")
+def get_zattana_relationship_endpoint(career_id: int) -> dict:
+    with get_conn() as conn:
+        data = get_zattana_relationship_summary(conn, career_id)
+        if not data:
+            raise HTTPException(status_code=404, detail="Carreira não encontrada")
+        return data
+
+
+@router.post("/relationships/zattana/chat")
+def send_zattana_chat_endpoint(career_id: int, req: ZattanaChatRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return send_zattana_chat_message(conn, career_id, req.message)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/relationships/zattana/action")
+def perform_zattana_action_endpoint(career_id: int, req: ZattanaActionRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return perform_zattana_interaction(conn, career_id, req.action)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.post("/inbox/{message_id}")

@@ -158,17 +158,20 @@ def perform_weekly_training(conn: sqlite3.Connection, career_id: int, focus: str
         changes = {"fanbase": fans_gain, "cash": cash_gain, "energy": -10}
 
     elif focus == "rest":
+        from app.engine.relationships import get_zattana_energy_bonus
+        z_rest_bonus = get_zattana_energy_bonus(conn, career_id)["rest_bonus"]
+        rest_gain = 32 + z_rest_bonus
         conn.execute(
             """
             UPDATE careers
-            SET energy = MIN(100, energy + 32), morale = MIN(100, morale + 8),
+            SET energy = MIN(100, energy + ?), morale = MIN(100, morale + 8),
                 training_done_this_week = 1
             WHERE id = ?
             """,
-            (career_id,),
+            (rest_gain, career_id),
         )
         conn.execute("UPDATE players SET form = MIN(99, form + 2) WHERE id = ?", (user["id"],))
-        changes = {"energy": 32, "morale": 8, "form": 2}
+        changes = {"energy": rest_gain, "morale": 8, "form": 2}
     else:
         raise ValueError(f"Foco de treino inválido: {focus}")
 
@@ -215,11 +218,16 @@ def evaluate_duo_invite(
         ).fetchone()
     )
 
+    from app.engine.relationships import is_player_zattana, unlock_zattana_duo_potential
+    is_zattana = is_player_zattana(conn, career_id, target_player_id)
+
     score = 65 - (ovr_gap * 4.5) + (career["reputation"] * 0.45)
     if same_org:
         score += 32
     if is_friend:
         score += 20
+    if is_zattana:
+        score += 35
     if role == "ranked":
         score += 12  # Casual Ranked 2v2 partners accept a bit more easily than full Camp commitment
     if same_region:
@@ -262,6 +270,13 @@ def evaluate_duo_invite(
         synergy_tags.append("SINERGIA DE AMIGO (+12 Química)")
     syn_msg = f" Bônus: {' + '.join(synergy_tags)}!" if synergy_tags else ""
 
+    z_unlock = unlock_zattana_duo_potential(conn, career_id) if is_zattana else None
+    z_msg = (
+        f" ✨ POTENCIAL OCULTO DESBLOQUEADO! O Overall de {target['name']} agora acompanha o seu ({z_unlock['new_overall']} OVR)!"
+        if (z_unlock and z_unlock.get("newly_unlocked"))
+        else ""
+    )
+
     if existing:
         duo_id = existing["id"]
         if role == "camp":
@@ -282,12 +297,13 @@ def evaluate_duo_invite(
             "is_friend": is_friend,
             "role": role,
             "md10_reset": not bool(existing["md10_completed"]),
-            "reason": f"{target['name']} voltou a jogar com você ({'Duo de Camps' if role == 'camp' else 'Parceiro Ranked 2v2'})! {elo_txt}{syn_msg}",
+            "zattana_potential_unlocked": bool(z_unlock and z_unlock.get("unlocked")),
+            "reason": f"{target['name']} voltou a jogar com você ({'Duo de Camps' if role == 'camp' else 'Parceiro Ranked 2v2'})! {elo_txt}{syn_msg}{z_msg}",
         }
 
     # Brand-new 2v2 Duo: ALWAYS starts REAL MD10 from 1500 ELO (0/10)!
     weapon_overlap = len({user["weapon1"], user["weapon2"]} & {target["weapon1"], target["weapon2"]})
-    start_chem = min(96, 56 + (18 if same_org else 0) + (12 if is_friend else 0) + (6 if weapon_overlap == 0 else 2))
+    start_chem = min(96, 56 + (18 if same_org else 0) + (12 if is_friend else 0) + (10 if is_zattana else 0) + (6 if weapon_overlap == 0 else 2))
 
     cur = conn.execute(
         """
@@ -313,9 +329,10 @@ def evaluate_duo_invite(
         "is_friend": is_friend,
         "role": role,
         "md10_reset": True,
+        "zattana_potential_unlocked": bool(z_unlock and z_unlock.get("unlocked")),
         "reason": (
             f"{target['name']} aceitou ({role_lbl})! Química inicial: {start_chem}/100.{syn_msg} "
-            f"Nova dupla entra em MD10 real a partir de 1500 ELO (0/10)!"
+            f"Nova dupla entra em MD10 real a partir de 1500 ELO (0/10)!{z_msg}"
         ),
     }
 

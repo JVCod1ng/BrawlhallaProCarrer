@@ -102,7 +102,13 @@ export interface FriendItem {
   friendship_level: number;
   games_played_together: number;
   is_online: boolean;
+  is_online_today?: boolean;
+  status_text?: string;
   wants_2v2_today: boolean;
+  is_zattana?: boolean;
+  is_dating?: boolean;
+  relationship_stage?: string | null;
+  secret_potential_unlocked?: boolean;
   duo_with_user?: {
     id: number;
     elo_2v2: number;
@@ -326,6 +332,8 @@ export interface CareerSummary {
   fanbase: number;
   reputation: number;
   energy: number;
+  daily_energy_recovery?: number;
+  zattana_org_energy_buff?: boolean;
   morale: number;
   training_done_this_week: number;
   ranked_matches_this_week: number;
@@ -588,7 +596,7 @@ export interface Tournament {
   event_date?: string | null;
   name: string;
   tier: string;
-  mode: "1v1" | "2v2";
+  mode: "1v1" | "2v2" | "3v3";
   format: "single_elimination" | "double_elimination";
   region: string;
   banner_image?: string | null;
@@ -609,33 +617,108 @@ export interface RoundSummary {
   section: string;
   round_num: number;
   round_label: string;
+  phase_seq?: number;
   match_count: number;
   completed_count: number;
+  ready_count?: number;
+  pending_count?: number;
+  status?: "completed" | "live" | "upcoming";
   user_in_round: boolean;
+}
+
+export interface PhaseTimelineItem {
+  phase_seq: number;
+  label: string;
+  match_count: number;
+  completed_count: number;
+  ready_count: number;
+  status: "completed" | "live" | "upcoming";
+  user_in_phase: boolean;
 }
 
 export interface TournamentBracketResponse {
   tournament: Tournament;
   view: string;
   rounds_summary: RoundSummary[];
+  phases_timeline?: PhaseTimelineItem[];
+  phase_progress?: {
+    current_phase: number;
+    total_phases: number;
+    current_phase_label: string;
+    live_matches_count: number;
+    completed_matches_count: number;
+    total_matches_count: number;
+    progress_pct: number;
+    can_advance_phase: boolean;
+    user_eliminated: boolean;
+  };
   user_entry: {
     id: number;
     seed: number;
     entry_name: string;
+    player_id?: number | null;
     rank_icon?: string | null;
     final_placement: number | null;
+    placement_label?: string | null;
+    earned_title?: string | null;
+    earned_title_color?: string | null;
     prize_won: number;
     points_won: number;
     active_series_id: number | null;
     current_round_label: string | null;
+    current_phase_seq?: number | null;
   } | null;
-  series: SeriesSummary[];
+  user_active_series?: {
+    series_id: number;
+    round_label: string;
+    bracket_section: string;
+    best_of: number;
+    score1: number;
+    score2: number;
+    user_name: string;
+    user_seed: number;
+    user_rank_icon?: string | null;
+    user_portrait?: string | null;
+    opponent_name: string;
+    opponent_seed?: number | null;
+    opponent_ovr?: number | null;
+    opponent_portrait?: string | null;
+    opponent_rank_icon?: string | null;
+  } | null;
+  podium?: Array<{
+    id: number;
+    player_id?: number | null;
+    entry_name: string;
+    seed: number;
+    placement: number;
+    prize_won: number;
+    points_won: number;
+    earned_title?: string | null;
+    earned_title_color?: string | null;
+    legend_portrait?: string | null;
+    rank_icon?: string | null;
+  }>;
+  series: Array<
+    SeriesSummary & {
+      phase_seq?: number;
+      entry1_portrait?: string | null;
+      entry2_portrait?: string | null;
+      entry1_ovr?: number | null;
+      entry2_ovr?: number | null;
+    }
+  >;
   entries: Array<{
     id: number;
     seed: number;
+    player_id?: number | null;
     entry_name: string;
     rank_icon?: string | null;
+    legend_portrait?: string | null;
+    overall?: number | null;
     final_placement: number | null;
+    placement_label?: string;
+    earned_title?: string | null;
+    earned_title_color?: string | null;
     prize_won: number;
     points_won: number;
   }>;
@@ -855,6 +938,19 @@ export interface DashboardData {
   user: Player;
   active_duo: ActiveDuo | null;
   duo_interactions?: any;
+  secret_bond?: {
+    player_id: number;
+    name: string;
+    main_legend: string;
+    legend_portrait: string;
+    overall: number;
+    relationship_stage: string;
+    affinity: number;
+    is_dating: boolean;
+    secret_potential_unlocked: boolean;
+    org_energy_buff: boolean;
+    org_energy_bonus: number;
+  } | null;
   active_contract: Contract | null;
   active_sponsors: Sponsor[];
   active_series: SeriesSummary[];

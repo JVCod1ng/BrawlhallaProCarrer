@@ -474,11 +474,13 @@ def create_new_career(
         [(career_id, u["code"], u["name"], u["category"], u["description"], u["cost"], u["effect_type"], u["effect_value"]) for u in UPGRADE_CATALOG],
     )
 
-    # 6. Seed realistic historical pro earnings, initial Power Ranking (PR), Official Titles & NPC 3v3 Trios!
+    # 6. Seed realistic historical pro earnings, initial Power Ranking (PR), Official Titles, NPC 3v3 Trios & Secret Characters!
     from app.engine.profiles import seed_historical_official_titles
+    from app.engine.relationships import ensure_zattana_in_career
     from app.engine.trios import seed_npc_trios_for_career
     from app.engine.world_sim import recalculate_world_pr, seed_initial_pro_earnings
 
+    ensure_zattana_in_career(conn, career_id)
     seed_initial_pro_earnings(conn, career_id, rng=rng)
     seed_npc_trios_for_career(conn, career_id, rng=rng)
     recalculate_world_pr(conn, career_id)

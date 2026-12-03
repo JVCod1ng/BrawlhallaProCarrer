@@ -582,6 +582,41 @@ CREATE INDEX IF NOT EXISTS idx_trios_career ON trios(career_id, is_active, elo_3
 CREATE INDEX IF NOT EXISTS idx_trios_region ON trios(career_id, is_active, region, elo_3v3 DESC);
 CREATE INDEX IF NOT EXISTS idx_duo_interactions_career ON duo_interactions(career_id, status, id DESC);
 
+CREATE TABLE IF NOT EXISTS character_relationships (
+    id                        INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id                 INTEGER NOT NULL,
+    player_id                 INTEGER NOT NULL,
+    character_key             TEXT NOT NULL,
+    relationship_stage        TEXT NOT NULL DEFAULT 'stranger',
+    affinity                  INTEGER NOT NULL DEFAULT 15,
+    secret_potential_unlocked INTEGER NOT NULL DEFAULT 0,
+    is_dating                 INTEGER NOT NULL DEFAULT 0,
+    dating_since_date         TEXT DEFAULT NULL,
+    last_interaction_date     TEXT DEFAULT NULL,
+    memories_json             TEXT NOT NULL DEFAULT '[]',
+    created_at                TEXT NOT NULL,
+    updated_at                TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE,
+    UNIQUE (career_id, character_key)
+);
+
+CREATE TABLE IF NOT EXISTS character_chat_messages (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id        INTEGER NOT NULL,
+    relationship_id  INTEGER NOT NULL,
+    sender           TEXT NOT NULL,
+    content          TEXT NOT NULL,
+    powered_by       TEXT NOT NULL DEFAULT 'local',
+    event_date       TEXT DEFAULT NULL,
+    created_at       TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
+    FOREIGN KEY (relationship_id) REFERENCES character_relationships(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_char_rel_career ON character_relationships(career_id, character_key);
+CREATE INDEX IF NOT EXISTS idx_char_chat_rel ON character_chat_messages(relationship_id, id DESC);
+
 CREATE INDEX IF NOT EXISTS idx_players_career_elo1 ON players(career_id, elo_1v1 DESC);
 CREATE INDEX IF NOT EXISTS idx_players_career_region_elo ON players(career_id, region, elo_1v1 DESC);
 CREATE INDEX IF NOT EXISTS idx_players_career_name ON players(career_id, name);

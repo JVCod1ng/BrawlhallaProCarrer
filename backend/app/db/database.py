@@ -389,6 +389,12 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                 from app.engine.trios import seed_npc_trios_for_career
                 seed_npc_trios_for_career(conn, cid)
 
+            # Self-healing #11 (v13): Normalize legacy Top 4/Top 8/Semifinalist titles -> Finalist & seed secret character Zattana!
+            from app.engine.profiles import normalize_legacy_official_titles
+            from app.engine.relationships import ensure_zattana_in_career
+            normalize_legacy_official_titles(conn, cid)
+            ensure_zattana_in_career(conn, cid)
+
 
 def init_db(db_path: Optional[Path] = None) -> None:
     target = Path(db_path) if db_path is not None else DB_PATH
@@ -398,8 +404,17 @@ def init_db(db_path: Optional[Path] = None) -> None:
         try:
             chk = sqlite3.connect(str(target), timeout=10.0)
             p_cols = {r[1] for r in chk.execute("PRAGMA table_info(players)").fetchall()}
+            has_char_rel = chk.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='character_relationships'"
+            ).fetchone()
             chk.close()
-            if "elo_2v2_individual" not in p_cols or "equipped_title" not in p_cols or "elo_3v3" not in p_cols or "main_legend_xp" not in p_cols:
+            if (
+                "elo_2v2_individual" not in p_cols
+                or "equipped_title" not in p_cols
+                or "elo_3v3" not in p_cols
+                or "main_legend_xp" not in p_cols
+                or not has_char_rel
+            ):
                 from app.updater import backup_save_database
                 from app.version import APP_VERSION
                 backup_save_database(reason=f"pre_v{APP_VERSION}")

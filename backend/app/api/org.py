@@ -104,7 +104,10 @@ def get_org_dashboard(
         c = conn.execute("SELECT id FROM careers WHERE id = ?", (career_id,)).fetchone()
         if not c:
             raise HTTPException(status_code=404, detail="Carreira não encontrada")
-        return get_user_org_dashboard(conn, career_id, recruit_region=recruit_region, recruit_search=recruit_search)
+        res = get_user_org_dashboard(conn, career_id, recruit_region=recruit_region, recruit_search=recruit_search)
+        from app.engine.relationships import get_zattana_energy_bonus
+        res["zattana_energy_buff"] = get_zattana_energy_bonus(conn, career_id)
+        return res
 
 
 @router.post("/org/create")

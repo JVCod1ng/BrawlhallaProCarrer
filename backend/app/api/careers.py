@@ -183,6 +183,8 @@ def delete_career(career_id: int) -> dict:
             for tbl in (
                 "series",
                 "tournaments",
+                "character_chat_messages",
+                "character_relationships",
                 "duo_interactions",
                 "duo_comp_mastery",
                 "duos",
@@ -478,6 +480,46 @@ def get_dashboard(career_id: int) -> dict:
         friends_list = get_friends_list(conn, career_id)
         from app.engine.duo_interactions import list_duo_interactions
         duo_interactions_data = list_duo_interactions(conn, career_id)
+        from app.engine.relationships import ZATTANA_KEY, get_zattana_energy_bonus
+        z_eb = get_zattana_energy_bonus(conn, career_id)
+        psych_up = conn.execute(
+            "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'sports_psychologist' AND purchased = 1",
+            (career_id,),
+        ).fetchone()
+        lux_up = conn.execute(
+            "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'luxury_gaming_house' AND purchased = 1",
+            (career_id,),
+        ).fetchone()
+        daily_energy_rec = 10 + (3 if psych_up else 0) + (5 if lux_up else 0) + z_eb["daily_bonus"]
+        z_rel_dash = conn.execute(
+            """
+            SELECT cr.player_id, cr.relationship_stage, cr.affinity, cr.is_dating,
+                   cr.secret_potential_unlocked, p.name, p.main_legend, p.overall
+            FROM character_relationships cr
+            JOIN players p ON p.id = cr.player_id
+            WHERE cr.career_id = ? AND cr.character_key = ?
+              AND (cr.is_dating = 1 OR cr.secret_potential_unlocked = 1 OR cr.relationship_stage != 'stranger')
+            LIMIT 1
+            """,
+            (career_id, ZATTANA_KEY),
+        ).fetchone()
+        secret_bond = (
+            {
+                "player_id": z_rel_dash["player_id"],
+                "name": z_rel_dash["name"],
+                "main_legend": z_rel_dash["main_legend"],
+                "legend_portrait": legend_portrait_url(z_rel_dash["main_legend"]),
+                "overall": z_rel_dash["overall"],
+                "relationship_stage": z_rel_dash["relationship_stage"],
+                "affinity": z_rel_dash["affinity"],
+                "is_dating": bool(z_rel_dash["is_dating"]),
+                "secret_potential_unlocked": bool(z_rel_dash["secret_potential_unlocked"]),
+                "org_energy_buff": z_eb["active"],
+                "org_energy_bonus": z_eb["daily_bonus"],
+            }
+            if z_rel_dash
+            else None
+        )
 
     if career["replays_dir"] and str(watcher_manager.watch_dir) != career["replays_dir"]:
         watcher_manager.start(Path(career["replays_dir"]))
@@ -528,12 +570,15 @@ def get_dashboard(career_id: int) -> dict:
     career_dict["active_region"] = active_region
     career_dict["next_ranked_reset"] = get_next_ranked_reset_info(today_iso)
     career_dict["app_version"] = APP_VERSION
+    career_dict["daily_energy_recovery"] = daily_energy_rec
+    career_dict["zattana_org_energy_buff"] = z_eb["active"]
 
     return {
         "career": career_dict,
         "user": user_dict,
         "active_duo": active_duo,
         "duo_interactions": duo_interactions_data,
+        "secret_bond": secret_bond,
         "active_contract": dict(contract) if contract else None,
         "active_sponsors": active_sponsors,
         "active_series": active_series,

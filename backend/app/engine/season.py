@@ -1168,6 +1168,9 @@ def create_ranked_series(
     elif mode == "2v2":
         user_duo = _ensure_user_ranked_duo(conn, career, user, partner_id=partner_id)
         p_id = user_duo["player2_id"] if user_duo["player1_id"] == user["id"] else user_duo["player1_id"]
+        from app.engine.relationships import is_player_zattana, unlock_zattana_duo_potential
+        if is_player_zattana(conn, career_id, p_id):
+            unlock_zattana_duo_potential(conn, career_id)
         partner = conn.execute(
             "SELECT id, COALESCE(elo_2v2_individual, elo_2v2, 1500) AS ind2 FROM players WHERE id = ?",
             (p_id,),
@@ -1661,13 +1664,13 @@ def advance_day(
             f"Você ainda tem uma partida ativa em {pending_user['name']} ({pending_user['round_label']}). Jogue ou simule antes de avançar!"
         )
 
-    # Auto-finish any CPU-only brackets still marked in_progress
+    # Auto-finish any CPU-only / user-eliminated brackets still marked in_progress
     open_tournaments = conn.execute(
         "SELECT id FROM tournaments WHERE career_id = ? AND status = 'in_progress'",
         (career_id,),
     ).fetchall()
     for t in open_tournaments:
-        auto_simulate_cpu_series(conn, t["id"])
+        auto_simulate_cpu_series(conn, t["id"], mode="all")
 
     curr_d = parse_iso_date(career["career_date"], career["season"], career["week"])
     active_region = _effective_user_region(career)
@@ -1697,7 +1700,10 @@ def advance_day(
         "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'luxury_gaming_house' AND purchased = 1",
         (career_id,),
     ).fetchone()
-    daily_energy_rec = 10 + (3 if psych else 0) + (5 if luxury else 0)
+    from app.engine.relationships import get_zattana_energy_bonus, sync_zattana_secret_potential
+    z_energy_bonus = get_zattana_energy_bonus(conn, career_id)["daily_bonus"]
+    daily_energy_rec = 10 + (3 if psych else 0) + (5 if luxury else 0) + z_energy_bonus
+    sync_zattana_secret_potential(conn, career_id)
 
     now = datetime.now().isoformat(timespec="seconds")
     rng = random.Random()
@@ -1781,6 +1787,31 @@ def advance_day(
             ranked_reset_info = perform_ranked_split_reset(
                 conn, career_id, reset_key, reset_label, iso_str, new_season, new_week, now
             )
+
+        # Auto-read / auto-dismiss any unanswered Friend 2v2 callouts from previous days!
+        conn.execute(
+            """
+            UPDATE inbox_messages
+            SET status = 'expired'
+            WHERE career_id = ? AND category = 'friend_2v2_invite'
+              AND status IN ('unread', 'read')
+              AND COALESCE(event_date, '') < ?
+            """,
+            (career_id, iso_str),
+        )
+        conn.execute(
+            """
+            UPDATE friends
+            SET wants_2v2_today = 0,
+                invite_dismissed_date = ?,
+                status_text = CASE
+                    WHEN status_text LIKE '%2v2%' THEN 'Online • Disponível'
+                    ELSE status_text
+                END
+            WHERE career_id = ? AND wants_2v2_today = 1 AND COALESCE(online_refreshed_date, '') < ?
+            """,
+            (iso_str, career_id, iso_str),
+        )
 
         # Refresh FACEIT-style Friends daily Online/Offline status & Official Camp Duo Interactions!
         if step == max_steps or max_steps <= 3:

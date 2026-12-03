@@ -607,26 +607,86 @@ def record_game_and_advance(
     }
 
 
-def _elimination_placement_general(bracket_size: int, fmt: str, section: str, round_num: int) -> int:
-    """Computes authentic placement tier (3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, ...) for ANY bracket size."""
-    r_total = int(math.log2(max(8, bracket_size)))
+def compute_series_phase(fmt: str, bracket_size: int, section: str, round_num: int) -> int:
+    """
+    Canonical synchronous wave/phase clock for Single & Double Elimination brackets.
+    Guarantees every directed bracket edge strictly increases phase, so simulating
+    phases < user_phase always populates the user's current round WITHOUT pre-simulating
+    later rounds ahead of the user!
+      - Single Elim: W[r] -> phase r (1..log2(N))
+      - Double Elim:
+          * W1 -> phase 1
+          * W[r] (r >= 2) -> phase 2*(r - 1)   (W2=2, W3=4, ..., WF=total_lr)
+          * L[lr] (lr >= 1) -> phase lr + 1    (L1=2 synced w/ W2, L2=3, L3=4 synced w/ W3, ..., LF=total_lr+1)
+          * Grand Final -> total_lr + 2
+          * Grand Final Reset -> total_lr + 3
+    """
+    r_total = int(math.log2(max(8, int(bracket_size or 16))))
     if fmt == "single_elimination":
-        # Round r has bracket_size / 2^r matches -> losers tie for (bracket_size / 2^r) + 1
+        return max(1, int(round_num or 1))
+
+    total_lr = 2 * (r_total - 1)
+    if section == "winners":
+        r = max(1, int(round_num or 1))
+        return 1 if r == 1 else 2 * (r - 1)
+    if section == "losers":
+        return max(1, int(round_num or 1)) + 1
+    if section == "grand_final":
+        return total_lr + 2
+    if section == "grand_final_reset":
+        return total_lr + 3
+    return total_lr + 4
+
+
+def format_placement_label(placement: Optional[int], bracket_size: int, fmt: str) -> str:
+    """Formats authentic Challengermode/Start.gg placement ranges (1º, 2º, 3º, 4º, 5º-6º, 7º-8º, 9º-12º...)."""
+    if not placement:
+        return "—"
+    pl = int(placement)
+    if pl <= 2:
+        return f"{pl}º"
+    if fmt == "single_elimination":
+        # Single Elim: 3-4, 5-8, 9-16, 17-32...
+        upper = min(bracket_size, (pl - 1) * 2)
+        return f"{pl}º-{upper}º" if upper > pl else f"{pl}º"
+    # Double Elim: 3, 4, 5-6, 7-8, 9-12, 13-16, 17-24, 25-32...
+    if pl <= 4:
+        return f"{pl}º"
+    # Determine tie block size for standard DE placements
+    # 5..6 (size 2), 7..8 (size 2), 9..12 (size 4), 13..16 (size 4), 17..24 (size 8), 25..32 (size 8)...
+    p = 2
+    while True:
+        low_even = 2 * p + 1
+        high_even = 3 * p
+        low_odd = 3 * p + 1
+        high_odd = 4 * p
+        if pl == low_even:
+            return f"{pl}º-{min(bracket_size, high_even)}º"
+        if pl == low_odd:
+            return f"{pl}º-{min(bracket_size, high_odd)}º"
+        if low_even > bracket_size:
+            break
+        p *= 2
+    return f"{pl}º"
+
+
+def _elimination_placement_general(bracket_size: int, fmt: str, section: str, round_num: int) -> int:
+    """
+    Computes mathematically exact placement tier for ANY power-of-2 bracket size (8..1024):
+      - Single Elim: 3, 5, 9, 17, 33, 65, ...
+      - Double Elim Losers Round lr (m = N // 2^((lr+3)//2)):
+          * Odd lr  (1, 3, ..., total_lr-1): 3*m + 1  (e.g. N=256: 193, 97, 49, 25, 13, 7, 4)
+          * Even lr (2, 4, ..., total_lr):   2*m + 1  (e.g. N=256: 129, 65, 33, 17,  9, 5, 3)
+    Strictly monotonic: winning a Losers match ALWAYS guarantees finishing strictly ahead of the defeated opponent!
+    """
+    if fmt == "single_elimination":
         return (bracket_size // (2 ** round_num)) + 1
 
-    # Double elimination Losers rounds
     if section == "losers":
-        total_lr = 2 * (r_total - 1)
-        if round_num == total_lr:
-            return 3
-        if round_num == total_lr - 1:
-            return 4
-        # Count how many entries remain alive AFTER this losers round
-        # Losers round lr eliminates m_count entries; winners still alive = m_count (if odd) or m_count/2 (if even)
-        m_count = bracket_size // (2 ** ((round_num + 3) // 2))
+        m_count = max(1, bracket_size // (2 ** ((round_num + 3) // 2)))
         if round_num % 2 == 1:
-            return (m_count * 3) // 2 + 1 if m_count >= 2 else 5
-        return m_count * 2 + 1
+            return (m_count * 3) + 1
+        return (m_count * 2) + 1
     return bracket_size
 
 
@@ -943,18 +1003,31 @@ def simulate_series_remaining(
     return last_result
 
 
-def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> int:
+def auto_simulate_cpu_series(
+    conn: sqlite3.Connection,
+    tournament_id: int,
+    mode: str = "sync_to_user",
+) -> int:
     """
-    Ultra-fast IN-MEMORY CPU-vs-CPU tournament simulator!
-    Simulates hundreds/thousands of CPU matches (up to 2,047 series in 1,024-entry BCX!)
-    in <0.15 seconds and flushes all results + placements in bulk executemany() calls!
-    Pauses immediately whenever ANY match involving the user becomes 'ready'.
+    Ultra-fast IN-MEMORY Synchronous Phase-by-Phase CPU-vs-CPU tournament simulator!
+    Modes:
+      - 'sync_to_user' (default): Advances CPU matches ONLY synchronously with the user's current phase!
+          * If user is NOT enrolled (declined invite / CPU-only tournament): simulates to completion.
+          * If user is alive at phase P_u: simulates ONLY CPU matches in phases < P_u so the user's
+            round opens while current-phase peers & future rounds remain live/TBD (no async spoiling!).
+          * If user was just eliminated in phase P_elim: finishes remaining matches of P_elim and pauses
+            so the user can watch the rest of the bracket unfold phase-by-phase or simulate to end!
+      - 'one_phase': Simulates ONLY the single earliest active CPU phase (for step-by-step spectating).
+      - 'all': Simulates all remaining non-user phases to completion (used by 'Simular Até o Final' & next-day cleanup).
     """
     t_row = conn.execute("SELECT * FROM tournaments WHERE id = ?", (tournament_id,)).fetchone()
     if not t_row or t_row["status"] == "completed":
         return 0
 
     entry_map = _entry_players_map(conn, tournament_id)
+    user_enrolled = any(has_u for (_, _, _, has_u) in entry_map.values())
+    effective_mode = "all" if (not user_enrolled and mode == "sync_to_user") else mode
+
     series_rows = conn.execute(
         "SELECT * FROM series WHERE tournament_id = ? ORDER BY id ASC", (tournament_id,)
     ).fetchall()
@@ -997,14 +1070,20 @@ def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> in
             else:
                 power_by_entry[eid] = 68.0
 
-    # Mutable in-memory graph of all series
-    s_map: dict[int, dict] = {r["id"]: dict(r) for r in series_rows}
+    # Mutable in-memory graph of all series with precomputed synchronous phase
+    fmt = t_row["format"]
+    bsize = t_row["bracket_size"] or 16
+    s_map: dict[int, dict] = {}
+    phase_by_sid: dict[int, int] = {}
+    for r in series_rows:
+        sd = dict(r)
+        s_map[r["id"]] = sd
+        phase_by_sid[r["id"]] = compute_series_phase(fmt, bsize, sd["bracket_section"], sd["round_num"])
+
     dirty_series: set[int] = set()
     placements_to_set: dict[int, int] = {}
     rng = random.Random()
     now = datetime.now().isoformat(timespec="seconds")
-    fmt = t_row["format"]
-    bsize = t_row["bracket_size"] or 16
     simulated_count = 0
     finished_champ: Optional[tuple[int, int]] = None
 
@@ -1021,16 +1100,68 @@ def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> in
             st["status"] = "ready"
         dirty_series.add(target_id)
 
+    def current_phase_cap() -> Optional[int]:
+        """Returns the maximum CPU phase allowed to run right now (inclusive), or None for unrestricted."""
+        if effective_mode == "all":
+            return None
+
+        # Check user's open (ready / in_progress / pending) matches
+        user_open_phases = [
+            phase_by_sid[st["id"]]
+            for st in s_map.values()
+            if st["involves_user"] and st["status"] in ("ready", "in_progress", "pending")
+        ]
+        if effective_mode == "one_phase":
+            ready_cpu_phases = [
+                phase_by_sid[st["id"]]
+                for st in s_map.values()
+                if st["status"] in ("ready", "in_progress") and not st["involves_user"]
+            ]
+            if not ready_cpu_phases:
+                return -1
+            earliest = min(ready_cpu_phases)
+            if user_open_phases and min(user_open_phases) <= earliest:
+                return -1  # User must play their active match before advancing!
+            return earliest
+
+        # effective_mode == 'sync_to_user'
+        if user_open_phases:
+            # Simulate ONLY phases strictly earlier than user's current phase (< user_phase)
+            return min(user_open_phases) - 1
+
+        # User has no open matches -> user was eliminated (or already won).
+        # Finish ONLY the remaining CPU matches of the phase where the user last played, then pause!
+        user_done_phases = [
+            phase_by_sid[st["id"]]
+            for st in s_map.values()
+            if st["involves_user"] and st["status"] == "completed"
+        ]
+        if user_done_phases:
+            return max(user_done_phases)
+        return None
+
+    one_phase_target: Optional[int] = current_phase_cap() if effective_mode == "one_phase" else None
+
     while True:
+        cap = one_phase_target if effective_mode == "one_phase" else current_phase_cap()
+        if cap is not None and cap < 1:
+            break
+
         ready_cpu = [
             st
             for st in s_map.values()
-            if st["status"] in ("ready", "in_progress") and not st["involves_user"]
+            if st["status"] in ("ready", "in_progress")
+            and not st["involves_user"]
+            and (cap is None or phase_by_sid[st["id"]] <= cap)
         ]
         if not ready_cpu:
             break
 
-        for st in ready_cpu:
+        # Always execute strictly in synchronous phase order (earliest phase first)
+        earliest_phase = min(phase_by_sid[st["id"]] for st in ready_cpu)
+        batch = [st for st in ready_cpu if phase_by_sid[st["id"]] == earliest_phase]
+
+        for st in batch:
             e1, e2 = st["entry1_id"], st["entry2_id"]
             p1 = power_by_entry.get(e1, 68.0)
             p2 = power_by_entry.get(e2, 68.0)
@@ -1072,6 +1203,9 @@ def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> in
                     assign_mem(st["next_loser_series_id"], st["next_loser_slot"], lose_e)
                 else:
                     placements_to_set[lose_e] = _elimination_placement_general(bsize, fmt, sec, st["round_num"])
+
+        if effective_mode == "one_phase":
+            break
 
     # Bulk-flush all modified series and placements in TWO executemany calls!
     if dirty_series:

@@ -7,9 +7,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from pydantic import BaseModel
+
 from app.api import automation, careers, org, replays, tournaments, world
 from app.config import DEFAULT_REPLAYS_DIR, FRONTEND_DIST_DIR
 from app.db.database import init_db
+from app.engine.relationships import get_gemini_config_public, save_gemini_config
 from app.replay.watcher import watcher_manager
 
 
@@ -45,9 +48,24 @@ app.include_router(replays.router)
 app.include_router(automation.router)
 
 
+class GeminiConfigRequest(BaseModel):
+    api_key: str | None = None
+    model: str | None = None
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {"status": "ok", "service": "pro-brawlhalla-career"}
+
+
+@app.get("/api/ai/gemini-config")
+def get_gemini_config_endpoint() -> dict:
+    return get_gemini_config_public()
+
+
+@app.post("/api/ai/gemini-config")
+def save_gemini_config_endpoint(req: GeminiConfigRequest) -> dict:
+    return {"ok": True, **save_gemini_config(req.api_key, req.model)}
 
 
 if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():

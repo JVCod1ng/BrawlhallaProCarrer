@@ -141,6 +141,7 @@ export function InboxPage({
                 org_report: "Relatório ORG",
                 ranked_reset: "Reset Ranked",
                 friend_2v2_invite: "Convite Amigo 2v2",
+                secret_bond: "Vínculo Especial ✨",
               };
 
               return (
@@ -209,9 +210,11 @@ export function InboxPage({
                         ? "Aceito"
                         : m.status === "declined"
                           ? "Recusado"
-                          : m.status === "unread"
-                            ? "Novo"
-                            : "Lido"}
+                          : m.status === "expired"
+                            ? "Expirado"
+                            : m.status === "unread"
+                              ? "Novo"
+                              : "Lido"}
                     </span>
                   </div>
 

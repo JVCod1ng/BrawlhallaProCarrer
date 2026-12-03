@@ -95,7 +95,7 @@ export const api = {
     cid: number,
     tid: number,
     params?: {
-      view?: "my_path" | "top16" | "round" | "all";
+      view?: "my_path" | "top16" | "round" | "live_phase" | "all";
       section?: string;
       round_num?: number;
       search?: string;
@@ -113,6 +113,16 @@ export const api = {
     const qs = sp.toString();
     return req<TournamentBracketResponse>(`/api/careers/${cid}/tournaments/${tid}${qs ? `?${qs}` : ""}`);
   },
+  advanceTournamentPhase: (cid: number, tid: number) =>
+    req<{ ok: boolean; simulated_series: number; tournament_completed: boolean }>(
+      `/api/careers/${cid}/tournaments/${tid}/advance-phase`,
+      { method: "POST" }
+    ),
+  simulateTournamentRest: (cid: number, tid: number) =>
+    req<{ ok: boolean; simulated_series: number; tournament_completed: boolean }>(
+      `/api/careers/${cid}/tournaments/${tid}/simulate-rest`,
+      { method: "POST" }
+    ),
   getRankedOverview: (cid: number) => req<any>(`/api/careers/${cid}/ranked/overview`),
   startRanked: (cid: number, mode: "1v1" | "2v2" | "3v3" = "1v1", best_of: 1 | 3 = 1, partner_id?: number, trio_id?: number) =>
     req<{ series_id: number; mode: string }>(`/api/careers/${cid}/ranked`, {
@@ -442,6 +452,28 @@ export const api = {
     req<{ ok: boolean; player_id: number; old_name: string; new_name: string; tagged_name: string }>(
       `/api/careers/${cid}/org/rename-member`,
       { method: "PATCH", body: JSON.stringify({ target_player_id, new_name }) }
+    ),
+
+  // Secret Relationship (Zattana) & Gemini-Powered Chat
+  getZattanaRelationship: (cid: number) => req<any>(`/api/careers/${cid}/relationships/zattana`),
+  sendZattanaChat: (cid: number, message: string) =>
+    req<any>(`/api/careers/${cid}/relationships/zattana/chat`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+  performZattanaAction: (
+    cid: number,
+    action: "coffee_date" | "private_sparring" | "watch_vods" | "send_gift" | "confess"
+  ) =>
+    req<any>(`/api/careers/${cid}/relationships/zattana/action`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }),
+  getGeminiConfig: () => req<{ configured: boolean; model: string; source: string; key_hint: string | null }>("/api/ai/gemini-config"),
+  saveGeminiConfig: (payload: { api_key?: string | null; model?: string | null }) =>
+    req<{ ok: boolean; configured: boolean; model: string; source: string; key_hint: string | null }>(
+      "/api/ai/gemini-config",
+      { method: "POST", body: JSON.stringify(payload) }
     ),
 
   // Official Brawlhalla Public API Database Sync & Save-Safe GitHub Auto-Updater

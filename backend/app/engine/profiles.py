@@ -50,27 +50,33 @@ def build_official_title_spec(
     series_key: Optional[str] = None,
 ) -> Optional[tuple[str, str]]:
     """
-    Returns (title_text, color_hex) ONLY for Official Brawlhalla Circuit Camps (Seasonals, Midseason LAN, BCX).
-    Examples: "Summer Winner '26", "Summer Finalist '26", "BCX World Champion '26", "Midseason 2v2 Finalist '27".
+    Returns (title_text, color_hex) ONLY for Official Brawlhalla Circuit Camps (Seasonals, Midseason LAN, BCX):
+      - Seasonals & Midseason:
+          * #1 -> "<Event> Winner 'xx" (e.g. "Winter Winner '27", "Summer 2v2 Winner '26")
+          * #2..#8 -> "<Event> Finalist 'xx" (e.g. "Winter Finalist '27", "Midseason Finalist '26")
+      - BCX World Championship:
+          * #1 -> "BCX World Champion 'xx" / "BCX 2v2 World Champion 'xx"
+          * #2..#32 -> "BCX Finalist 'xx" / "BCX 2v2 Finalist 'xx"
     """
-    if tier not in OFFICIAL_TITLE_TIERS or placement > 8:
+    if tier not in OFFICIAL_TITLE_TIERS:
+        return None
+    max_placement = 32 if tier == "bcx" else 8
+    if placement < 1 or placement > max_placement:
         return None
     prefix = _official_circuit_prefix(tournament_name, tier, series_key)
     yr_short = f"'{str(year)[-2:]}"
-    m_tag = " 2v2" if mode == "2v2" else ""
+    m_tag = " 2v2" if mode == "2v2" else (" 3v3" if mode == "3v3" else "")
 
     if placement == 1:
         if prefix == "BCX":
             return (f"BCX{m_tag} World Champion {yr_short}", "#ffd700")
         if prefix == "Midseason":
-            return (f"Midseason{m_tag} Champion {yr_short}", "#38e8ff")
+            return (f"Midseason{m_tag} Winner {yr_short}", "#38e8ff")
         return (f"{prefix}{m_tag} Winner {yr_short}", "#f8ce46")
-    if placement == 2:
-        return (f"{prefix}{m_tag} Finalist {yr_short}", "#f59e0b")
-    if placement <= 4:
-        lbl = "Semifinalist" if prefix in ("BCX", "Midseason") else "Top 4"
-        return (f"{prefix}{m_tag} {lbl} {yr_short}", "#c084fc")
-    return (f"{prefix}{m_tag} Top 8 {yr_short}", "#38b6ff")
+
+    # Top 2..8 (Seasonals/Midseason) and Top 2..32 (BCX) ALL receive the Official Finalist title!
+    color = "#f59e0b" if prefix == "BCX" else ("#38b6ff" if prefix == "Midseason" else "#c084fc")
+    return (f"{prefix}{m_tag} Finalist {yr_short}", color)
 
 
 def award_official_titles_for_tournament(
@@ -81,7 +87,7 @@ def award_official_titles_for_tournament(
     ev_dt: Optional[str],
     now: str,
 ) -> int:
-    """Awards Official Circuit Titles in `player_titles` to Top 8 finishers of Official Camps ONLY."""
+    """Awards Official Circuit Titles in `player_titles` (Top 8 Seasonals/Midseason, Top 32 BCX)."""
     tier = t_row["tier"]
     if tier not in OFFICIAL_TITLE_TIERS:
         return 0
@@ -90,11 +96,12 @@ def award_official_titles_for_tournament(
     user_id = career["user_player_id"] if career else -1
     year = int(str(ev_dt)[:4]) if (ev_dt and len(str(ev_dt)) >= 4 and str(ev_dt)[:4].isdigit()) else (2025 + int(t_row["season"] or 1))
     s_key = t_row["series_key"] if "series_key" in t_row.keys() else None
+    max_pl = 32 if tier == "bcx" else 8
 
     awarded = 0
     for e in entries:
         pl = int(e["final_placement"] or 999)
-        if pl > 8:
+        if pl > max_pl:
             continue
         spec = build_official_title_spec(t_row["name"], tier, t_row["mode"], pl, year, series_key=s_key)
         if not spec:
@@ -229,7 +236,8 @@ def backfill_user_official_titles_from_trophies(conn: sqlite3.Connection, career
         """
         SELECT season, week, tournament_name, mode, tier, placement
         FROM trophies
-        WHERE career_id = ? AND tier IN ('seasonal', 'lan', 'bcx') AND placement <= 8
+        WHERE career_id = ?
+          AND ((tier IN ('seasonal', 'lan') AND placement <= 8) OR (tier = 'bcx' AND placement <= 32))
         ORDER BY placement ASC, id DESC
         """,
         (career_id,),
@@ -262,6 +270,47 @@ def backfill_user_official_titles_from_trophies(conn: sqlite3.Connection, career
     return added
 
 
+def normalize_legacy_official_titles(conn: sqlite3.Connection, career_id: int) -> int:
+    """
+    Upgrades legacy 'Top 4' / 'Top 8' / 'Semifinalist' Official Circuit Titles in existing saves
+    to the authentic 'Finalist' convention (Top 2-8 Seasonals/Midseason, Top 2-32 BCX) without duplicates!
+    """
+    rows = conn.execute(
+        """
+        SELECT id, player_id, title_text, tier, tournament_name, mode, placement, year
+        FROM player_titles
+        WHERE career_id = ?
+          AND (title_text LIKE '%Top 4%' OR title_text LIKE '%Top 8%' OR title_text LIKE '%Semifinalist%')
+        """,
+        (career_id,),
+    ).fetchall()
+    updated = 0
+    for r in rows:
+        spec = build_official_title_spec(r["tournament_name"], r["tier"], r["mode"], int(r["placement"]), int(r["year"]))
+        if not spec:
+            continue
+        new_title, new_color = spec
+        if new_title == r["title_text"]:
+            continue
+        dup = conn.execute(
+            "SELECT id FROM player_titles WHERE career_id = ? AND player_id = ? AND title_text = ? AND id != ? LIMIT 1",
+            (career_id, r["player_id"], new_title, r["id"]),
+        ).fetchone()
+        if dup:
+            conn.execute("DELETE FROM player_titles WHERE id = ?", (r["id"],))
+        else:
+            conn.execute(
+                "UPDATE player_titles SET title_text = ?, color_hex = ? WHERE id = ?",
+                (new_title, new_color, r["id"]),
+            )
+        conn.execute(
+            "UPDATE players SET equipped_title = ? WHERE id = ? AND equipped_title = ?",
+            (new_title, r["player_id"], r["title_text"]),
+        )
+        updated += 1
+    return updated
+
+
 def equip_user_title(conn: sqlite3.Connection, career_id: int, title_text: Optional[str]) -> dict:
     career = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (career_id,)).fetchone()
     if not career:
@@ -277,7 +326,7 @@ def equip_user_title(conn: sqlite3.Connection, career_id: int, title_text: Optio
         (career_id, uid, clean),
     ).fetchone()
     if not owned:
-        raise ValueError("Você ainda não desbloqueou este Título Oficial! Conquiste Top 8 em Seasonals, Midseason LAN ou BCX.")
+        raise ValueError("Você ainda não desbloqueou este Título Oficial! Conquiste Top 8 em Seasonals/Midseason ou Top 32 na BCX.")
 
     conn.execute("UPDATE players SET equipped_title = ? WHERE id = ?", (clean, uid))
     return {"equipped_title": clean, "message": f"Título '{clean}' equipado no seu perfil!"}
@@ -437,6 +486,9 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
             (career_id, uid, target_player_id, target_player_id, uid),
         ).fetchone()
     )
+    from app.engine.relationships import is_player_zattana, on_zattana_befriended
+    is_zattana = is_player_zattana(conn, career_id, target_player_id)
+
     ovr_gap = int(target["overall"]) - int(user["overall"])
     score = (
         64
@@ -444,6 +496,7 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
         + int(career["reputation"] or 10) * 0.45
         + (35 if same_org else 0)
         + (40 if has_duo else 0)
+        + (35 if is_zattana else 0)
         + (12 if same_reg else 0)
         + (10 if target["is_retired_legend"] else 0)
     )
@@ -464,15 +517,21 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
             is_online_today, status_text, online_refreshed_date, wants_2v2_today, added_date
         ) VALUES (?, ?, ?, 0, 1, 'Online • Disponível p/ 2v2', ?, 0, ?)
         """,
-        (career_id, target_player_id, 2 if (same_org or has_duo) else 1, iso_date, iso_date),
+        (career_id, target_player_id, 2 if (same_org or has_duo or is_zattana) else 1, iso_date, iso_date),
     )
+    if is_zattana:
+        on_zattana_befriended(conn, career_id)
     return {
         "accepted": True,
         "player_id": target_player_id,
         "player_name": target["name"],
         "reason": (
             f"{target['name']} aceitou seu pedido de amizade! "
-            f"Agora ele aparece na sua Lista de Amigos (com +12 Sinergia em duplas 2v2 e convites ocasionais para jogar!)."
+            + (
+                "Você desbloqueou o Chat Privado com ela no Perfil dela! ✨"
+                if is_zattana
+                else "Agora ele aparece na sua Lista de Amigos (com +12 Sinergia em duplas 2v2 e convites ocasionais para jogar!)."
+            )
         ),
     }
 
@@ -524,6 +583,13 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
         (career_id,),
     ).fetchall()
 
+    from app.engine.relationships import ZATTANA_KEY
+    z_rel_row = conn.execute(
+        "SELECT player_id, relationship_stage, affinity, secret_potential_unlocked, is_dating FROM character_relationships WHERE career_id = ? AND character_key = ? LIMIT 1",
+        (career_id, ZATTANA_KEY),
+    ).fetchone()
+    z_pid = int(z_rel_row["player_id"]) if z_rel_row else -1
+
     out = []
     for r in rows:
         duo_r = conn.execute(
@@ -536,6 +602,7 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
             (career_id, uid, r["player_id"], r["player_id"], uid),
         ).fetchone()
         prestige = build_player_prestige_fields(conn, r, active_legend=r["main_legend"])
+        is_z = int(r["player_id"]) == z_pid
         out.append(
             {
                 "id": r["id"],
@@ -553,9 +620,14 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
                 "friendship_level": int(r["friendship_level"] or 1),
                 "games_played_together": int(r["games_played_together"] or 0),
                 "is_online_today": bool(r["is_online_today"]),
+                "is_online": bool(r["is_online_today"]),
                 "status_text": r["status_text"],
                 "wants_2v2_today": bool(r["wants_2v2_today"]),
                 "added_date": r["added_date"],
+                "is_zattana": is_z,
+                "is_dating": bool(z_rel_row["is_dating"]) if (is_z and z_rel_row) else False,
+                "relationship_stage": z_rel_row["relationship_stage"] if (is_z and z_rel_row) else None,
+                "secret_potential_unlocked": bool(z_rel_row["secret_potential_unlocked"]) if (is_z and z_rel_row) else False,
                 **prestige,
                 "duo_with_user": (
                     {
@@ -958,6 +1030,60 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
         **prestige,
     }
 
+    # Secret character Zattana relationship metadata (only surfaced subtly on Zattana's profile or user's profile if dating!)
+    from app.engine.relationships import (
+        ZATTANA_KEY,
+        get_zattana_relationship_summary,
+        is_player_zattana,
+        sync_zattana_secret_potential,
+    )
+    secret_relationship = None
+    partner_romance = None
+    if is_player_zattana(conn, career_id, p["id"]):
+        sync_zattana_secret_potential(conn, career_id)
+        # Re-read fresh OVR/POT in case sync updated them
+        fresh_z = conn.execute("SELECT overall, potential, neutral, punish, edgeguard, mental, teamplay FROM players WHERE id = ?", (p["id"],)).fetchone()
+        if fresh_z:
+            player_card["overall"] = fresh_z["overall"]
+            player_card["potential"] = fresh_z["potential"]
+            for k in ("neutral", "punish", "edgeguard", "mental", "teamplay"):
+                player_card[k] = fresh_z[k]
+        z_sum = get_zattana_relationship_summary(conn, career_id)
+        if z_sum:
+            secret_relationship = {
+                "character_key": ZATTANA_KEY,
+                "relationship_stage": z_sum["relationship_stage"],
+                "stage_label": z_sum["stage_label"],
+                "affinity": z_sum["affinity"],
+                "secret_potential_unlocked": z_sum["secret_potential_unlocked"],
+                "is_dating": z_sum["is_dating"],
+                "dating_since_date": z_sum["dating_since_date"],
+                "in_user_org": z_sum["in_user_org"],
+                "org_energy_bonus": z_sum["org_energy_bonus"],
+                "can_confess": z_sum["can_confess"],
+                "can_chat": True,
+                "gemini_configured": z_sum["gemini"]["configured"],
+            }
+    elif p["is_user"]:
+        z_row = conn.execute(
+            """
+            SELECT cr.player_id, cr.is_dating, cr.dating_since_date, cr.affinity, p.name, p.main_legend
+            FROM character_relationships cr
+            JOIN players p ON p.id = cr.player_id
+            WHERE cr.career_id = ? AND cr.character_key = ? AND cr.is_dating = 1
+            LIMIT 1
+            """,
+            (career_id, ZATTANA_KEY),
+        ).fetchone()
+        if z_row:
+            partner_romance = {
+                "player_id": z_row["player_id"],
+                "name": z_row["name"],
+                "legend_portrait": legend_portrait_url(z_row["main_legend"]),
+                "dating_since_date": z_row["dating_since_date"],
+                "affinity": z_row["affinity"],
+            }
+
     return {
         "player": player_card,
         "career_stats": (
@@ -976,6 +1102,8 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
         "legend_mastery": legend_mastery,
         "recent_matches": recent_matches,
         "relationship": relationship,
+        "secret_relationship": secret_relationship,
+        "partner_romance": partner_romance,
     }
 
 
@@ -1102,5 +1230,8 @@ def apply_user_hacktools(conn: sqlite3.Connection, career_id: int, updates: dict
         c_fields["updated_at"] = datetime.now().isoformat(timespec="seconds")
         c_sql = ", ".join(f"{k} = ?" for k in c_fields)
         conn.execute(f"UPDATE careers SET {c_sql} WHERE id = ?", list(c_fields.values()) + [career_id])
+
+    from app.engine.relationships import sync_zattana_secret_potential
+    sync_zattana_secret_potential(conn, career_id)
 
     return {"ok": True, "message": "HackTools aplicado com sucesso!"}

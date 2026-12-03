@@ -579,7 +579,7 @@ def apply_series_elo(
 
 def recalculate_player_overall(conn: sqlite3.Connection, player_id: int) -> int:
     row = conn.execute(
-        "SELECT neutral, punish, edgeguard, mental, teamplay, potential FROM players WHERE id = ?",
+        "SELECT career_id, is_user, neutral, punish, edgeguard, mental, teamplay, potential FROM players WHERE id = ?",
         (player_id,),
     ).fetchone()
     if not row:
@@ -593,4 +593,7 @@ def recalculate_player_overall(conn: sqlite3.Connection, player_id: int) -> int:
     )
     new_ovr = max(50, min(row["potential"], round(weighted)))
     conn.execute("UPDATE players SET overall = ? WHERE id = ?", (new_ovr, player_id))
+    if row["is_user"]:
+        from app.engine.relationships import sync_zattana_secret_potential
+        sync_zattana_secret_potential(conn, row["career_id"])
     return new_ovr
