@@ -129,27 +129,40 @@ export function PlayerProfilePage({
   const [hkEnergy, setHkEnergy] = useState(100);
   const [hkRep, setHkRep] = useState(90);
 
-  function handleSecretAvatarClick() {
-    if (!data?.player?.is_user) return;
+  async function handleSecretAvatarClick() {
+    if (!data?.player) return;
     if (secretClickTimer.current) clearTimeout(secretClickTimer.current);
     secretClickCount.current += 1;
     if (secretClickCount.current >= 7) {
       secretClickCount.current = 0;
-      const p = data.player;
-      const cs = data.career_stats || {};
-      const firstDuo = data.duos?.[0];
-      setHkOverall(Number(p.overall ?? 85));
-      setHkPotential(Number(p.potential ?? 95));
-      setHkElo1v1(Number(p.elo_1v1 ?? 2000));
-      setHkElo2v2(Number(firstDuo?.elo_2v2 ?? 2000));
-      setHkWins1v1(Number(p.wins_1v1 ?? 0));
-      setHkLegendLv(Number(p.main_legend_level ?? 15));
-      setHkCash(Math.round(Number(cs.cash ?? 0)));
-      setHkFanbase(Number(cs.fanbase ?? 0));
-      setHkEnergy(Number(cs.energy ?? 100));
-      setHkRep(Number(cs.reputation ?? 50));
-      setHackOpen(true);
-      onNotify("HackTools Secreto Desbloqueado!");
+      if (data.player.is_user) {
+        const p = data.player;
+        const cs = data.career_stats || {};
+        const firstDuo = data.duos?.[0];
+        setHkOverall(Number(p.overall ?? 85));
+        setHkPotential(Number(p.potential ?? 95));
+        setHkElo1v1(Number(p.elo_1v1 ?? 2000));
+        setHkElo2v2(Number(firstDuo?.elo_2v2 ?? 2000));
+        setHkWins1v1(Number(p.wins_1v1 ?? 0));
+        setHkLegendLv(Number(p.main_legend_level ?? 15));
+        setHkCash(Math.round(Number(cs.cash ?? 0)));
+        setHkFanbase(Number(cs.fanbase ?? 0));
+        setHkEnergy(Number(cs.energy ?? 100));
+        setHkRep(Number(cs.reputation ?? 50));
+        setHackOpen(true);
+        onNotify("HackTools Secreto Desbloqueado!");
+      } else {
+        try {
+          const res = await api.unlockSecretProtocol(careerId, data.player.id);
+          if (res?.activated) {
+            onNotify(res.message || "✨ Protocolo Secreto ativado!");
+            await load();
+            await onReloadDashboard();
+          }
+        } catch {
+          // Silently ignore on regular NPCs
+        }
+      }
       return;
     }
     secretClickTimer.current = setTimeout(() => {
@@ -184,15 +197,15 @@ export function PlayerProfilePage({
     }
   }
 
-  async function load() {
-    setLoading(true);
+  async function load(silent = false) {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getPlayerProfile(careerId, playerId);
       setData(res);
     } catch (err: any) {
       onNotify(err.message, "err");
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }
 
@@ -410,6 +423,23 @@ export function PlayerProfilePage({
                 <span className="rounded-md bg-[#0e1b28] border border-[#2c4a66] px-2.5 py-1 text-[#cfe4f5]">
                   {p.archetype} • {p.weapon1} / {p.weapon2}
                 </span>
+                {p.equipped_skin_name && (
+                  <span
+                    className={`rounded-md border px-2.5 py-1 font-bold inline-flex items-center gap-1 ${
+                      p.equipped_skin_category === "mythic"
+                        ? "bg-[#2c1238] border-fuchsia-400 text-fuchsia-200"
+                        : p.equipped_skin_category === "battle_pass"
+                          ? "bg-[#2e230d] border-amber-400 text-amber-200"
+                          : "bg-[#0d283d] border-cyan-400 text-cyan-200"
+                    }`}
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    {p.equipped_skin_category === "crossover"
+                      ? `Crossover: ${p.equipped_skin_name}`
+                      : p.equipped_skin_name}
+                    {p.equipped_skin_origin ? ` (${p.equipped_skin_origin})` : ""}
+                  </span>
+                )}
                 {partnerRomance && (
                   <button
                     type="button"
@@ -426,7 +456,10 @@ export function PlayerProfilePage({
                 )}
                 {secretRel?.secret_potential_unlocked && (
                   <span className="rounded-md bg-[#2a1c42] border border-[#c084fc] px-2.5 py-1 text-[#e9d5ff] font-bold inline-flex items-center gap-1">
-                    <Sparkles className="w-3 h-3 text-[#f5b935]" /> Potencial Oculto (Acompanha seu OVR)
+                    <Sparkles className="w-3 h-3 text-[#f5b935]" />
+                    {secretRel.target_overall && p.overall < secretRel.target_overall
+                      ? `Potencial Oculto (${p.overall} → ${secretRel.target_overall} OVR gradual)`
+                      : "Potencial Oculto (Acompanha seu OVR)"}
                   </span>
                 )}
                 {secretRel?.in_user_org && (
@@ -523,7 +556,7 @@ export function PlayerProfilePage({
                     )
                   )}
 
-                  {/* Secret Character Chat (Zattana — Powered with Gemini!) */}
+                  {/* Secret Character Chat (Zattana / Unlocked Secret Protocol — Powered with Gemini!) */}
                   {secretRel?.can_chat && (
                     <button
                       type="button"
@@ -532,6 +565,11 @@ export function PlayerProfilePage({
                     >
                       <MessageCircle className="w-3.5 h-3.5" />
                       {secretRel.is_dating ? "Chat 💖 (Gemini)" : "Conversar (Gemini ✨)"}
+                      {(secretRel.unread_count ?? 0) > 0 && (
+                        <span className="ml-0.5 rounded-full bg-white text-[#9333ea] px-1.5 py-[1px] text-[10px] font-num font-extrabold">
+                          {secretRel.unread_count}
+                        </span>
+                      )}
                     </button>
                   )}
                 </div>
@@ -1010,9 +1048,12 @@ export function PlayerProfilePage({
       {zattanaChatOpen && (
         <ZattanaChatModal
           careerId={careerId}
+          characterKey={secretRel?.character_key || "zattana"}
+          initialName={p.name}
+          initialPortrait={p.legend_portrait}
           onClose={() => setZattanaChatOpen(false)}
           onUpdated={async () => {
-            await load();
+            await load(true);
             await onReloadDashboard();
           }}
           onNotify={onNotify}

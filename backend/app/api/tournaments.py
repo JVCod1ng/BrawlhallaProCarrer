@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 
 from app.config import STEAM_BRAWLHALLA_URI
 from app.data.legends import legend_portrait_url
+from app.data.skins import resolve_player_portrait, skin_metadata_for_legend
 from app.data.maps import TOURNAMENT_MAPS_1V1, TOURNAMENT_MAPS_2V2
 from app.db.database import get_conn
 from app.engine.brackets import (
@@ -365,7 +366,7 @@ def get_tournament_bracket(
         user_entry_row = conn.execute(
             """
             SELECT te.*,
-                   p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins, p.main_legend AS p_leg, p.overall AS p_ovr,
+                   p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins, p.main_legend AS p_leg, p.equipped_skin_id AS p_skin, p.overall AS p_ovr,
                    d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
                    tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10
             FROM tournament_entries te
@@ -417,7 +418,7 @@ def get_tournament_bracket(
                 opp_eid = active_u_series["entry2_id"] if active_u_series["entry1_id"] == user_entry_row["id"] else active_u_series["entry1_id"]
                 opp_row = conn.execute(
                     """
-                    SELECT te.entry_name, te.seed, p.main_legend AS p_leg, p.overall AS p_ovr, p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
+                    SELECT te.entry_name, te.seed, p.main_legend AS p_leg, p.equipped_skin_id AS p_skin, p.overall AS p_ovr, p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
                            d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
                            tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10,
                            te.player_id, te.duo_id, te.trio_id
@@ -439,11 +440,11 @@ def get_tournament_bracket(
                     "user_name": user_entry_row["entry_name"],
                     "user_seed": user_entry_row["seed"],
                     "user_rank_icon": user_entry["rank_icon"],
-                    "user_portrait": legend_portrait_url(user_entry_row["p_leg"]) if user_entry_row["p_leg"] else None,
+                    "user_portrait": resolve_player_portrait(user_entry_row["p_leg"], user_entry_row["p_skin"]) if user_entry_row["p_leg"] else None,
                     "opponent_name": opp_row["entry_name"] if opp_row else "TBD",
                     "opponent_seed": opp_row["seed"] if opp_row else None,
                     "opponent_ovr": opp_row["p_ovr"] if opp_row else None,
-                    "opponent_portrait": legend_portrait_url(opp_row["p_leg"]) if (opp_row and opp_row["p_leg"]) else None,
+                    "opponent_portrait": resolve_player_portrait(opp_row["p_leg"], opp_row["p_skin"]) if (opp_row and opp_row["p_leg"]) else None,
                     "opponent_rank_icon": (
                         entry_rank_icon(
                             opp_row["player_id"], opp_row["p_elo"], opp_row["p_wins"],
@@ -471,12 +472,12 @@ def get_tournament_bracket(
             SELECT s.*,
                    e1.entry_name AS entry1_name, e1.seed AS entry1_seed,
                    e1.player_id AS e1_pid, p1.elo_1v1 AS e1_p_elo, p1.wins_1v1 AS e1_p_wins,
-                   p1.main_legend AS e1_p_leg, p1.overall AS e1_p_ovr,
+                   p1.main_legend AS e1_p_leg, p1.equipped_skin_id AS e1_p_skin, p1.overall AS e1_p_ovr,
                    e1.duo_id AS e1_did, d1.elo_2v2 AS e1_d_elo, d1.wins AS e1_d_wins, d1.md10_completed AS e1_d_md10,
                    e1.trio_id AS e1_tid, tr1.elo_3v3 AS e1_t_elo, tr1.wins AS e1_t_wins, tr1.md10_completed AS e1_t_md10,
                    e2.entry_name AS entry2_name, e2.seed AS entry2_seed,
                    e2.player_id AS e2_pid, p2.elo_1v1 AS e2_p_elo, p2.wins_1v1 AS e2_p_wins,
-                   p2.main_legend AS e2_p_leg, p2.overall AS e2_p_ovr,
+                   p2.main_legend AS e2_p_leg, p2.equipped_skin_id AS e2_p_skin, p2.overall AS e2_p_ovr,
                    e2.duo_id AS e2_did, d2.elo_2v2 AS e2_d_elo, d2.wins AS e2_d_wins, d2.md10_completed AS e2_d_md10,
                    e2.trio_id AS e2_tid, tr2.elo_3v3 AS e2_t_elo, tr2.wins AS e2_t_wins, tr2.md10_completed AS e2_t_md10
             FROM series s
@@ -576,8 +577,8 @@ def get_tournament_bracket(
             sd["phase_seq"] = compute_series_phase(fmt, bracket_size, s["bracket_section"], s["round_num"])
             sd["entry1_name"] = sd.get("entry1_name") or "TBD"
             sd["entry2_name"] = sd.get("entry2_name") or "TBD"
-            sd["entry1_portrait"] = legend_portrait_url(s["e1_p_leg"]) if s["e1_p_leg"] else None
-            sd["entry2_portrait"] = legend_portrait_url(s["e2_p_leg"]) if s["e2_p_leg"] else None
+            sd["entry1_portrait"] = resolve_player_portrait(s["e1_p_leg"], s["e1_p_skin"]) if s["e1_p_leg"] else None
+            sd["entry2_portrait"] = resolve_player_portrait(s["e2_p_leg"], s["e2_p_skin"]) if s["e2_p_leg"] else None
             sd["entry1_ovr"] = s["e1_p_ovr"]
             sd["entry2_ovr"] = s["e2_p_ovr"]
             sd["entry1_rank_icon"] = (
@@ -833,7 +834,7 @@ def get_ranked_overview(career_id: int) -> dict:
                         "tagged_name": format_tagged_name(partner["name"], partner["org_name"], partner["org_tag"]),
                         "overall": partner["overall"],
                         "main_legend": partner["main_legend"],
-                        "legend_portrait": legend_portrait_url(p_leg_2v2),
+                        "legend_portrait": resolve_player_portrait(p_leg_2v2, partner["equipped_skin_id"] if "equipped_skin_id" in partner.keys() else None),
                         **build_player_prestige_fields(conn, partner, active_legend=p_leg_2v2),
                     },
                 }
@@ -873,7 +874,7 @@ def get_ranked_overview(career_id: int) -> dict:
             if opp_ids:
                 opps = conn.execute(
                     f"""
-                    SELECT p.name, p.overall, p.main_legend, o.name AS org_name, o.tag AS org_tag
+                    SELECT p.name, p.overall, p.main_legend, p.equipped_skin_id, o.name AS org_name, o.tag AS org_tag
                     FROM players p LEFT JOIN organizations o ON o.id = p.organization_id
                     WHERE p.id IN ({','.join('?' * len(opp_ids))})
                     """,
@@ -882,7 +883,7 @@ def get_ranked_overview(career_id: int) -> dict:
                 sep = " / " if sr["mode"] == "3v3" else " & "
                 sd["opponent_label"] = sep.join(format_tagged_name(o["name"], o["org_name"], o["org_tag"]) for o in opps)
                 sd["opponent_overall"] = round(sum(o["overall"] for o in opps) / len(opps))
-                sd["opponent_portrait"] = legend_portrait_url(opps[0]["main_legend"])
+                sd["opponent_portrait"] = resolve_player_portrait(opps[0]["main_legend"], opps[0]["equipped_skin_id"])
             else:
                 sd["opponent_label"] = "Adversário"
                 sd["opponent_overall"] = 70
@@ -934,7 +935,7 @@ def get_ranked_overview(career_id: int) -> dict:
             "tagged_name": format_tagged_name(user["name"], user["org_name"], user["org_tag"]),
             "equipped_title": user["equipped_title"] if "equipped_title" in user.keys() else None,
             "main_legend": user["main_legend"],
-            "legend_portrait": legend_portrait_url(user["main_legend"]),
+            "legend_portrait": resolve_player_portrait(user["main_legend"], user["equipped_skin_id"] if "equipped_skin_id" in user.keys() else None),
             "overall": user["overall"],
             "elo_1v1": user["elo_1v1"],
             "peak_elo_1v1": user["peak_elo_1v1"],
@@ -1089,7 +1090,10 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
             d["match_legend"] = active_leg
             d["main_legend"] = active_leg
             d["bot_setup"] = asdict(overall_to_bot_difficulty(p["overall"], chem_bonus))
-            d["legend_portrait"] = legend_portrait_url(active_leg)
+            sm = skin_metadata_for_legend(active_leg, p["equipped_skin_id"] if "equipped_skin_id" in p.keys() else None)
+            d["legend_portrait"] = sm["portrait"]
+            d["equipped_skin_name"] = sm["equipped_skin_name"]
+            d["equipped_skin_category"] = sm["equipped_skin_category"]
             d["tagged_name"] = format_tagged_name(p["name"], p["org_name"], p["org_tag"])
             is_val = is_player_live_valhallan(
                 conn, career_id, p["id"], p["region"], p["elo_1v1"], p["wins_1v1"]

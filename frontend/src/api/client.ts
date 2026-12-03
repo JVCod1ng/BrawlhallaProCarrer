@@ -454,7 +454,71 @@ export const api = {
       { method: "PATCH", body: JSON.stringify({ target_player_id, new_name }) }
     ),
 
-  // Secret Relationship (Zattana) & Gemini-Powered Chat
+  // Crossovers & Legendary/Mythic Skins Store (Unlocked at Legend Lv. 50)
+  getSkinsStore: (
+    cid: number,
+    params?: { category?: string; legend?: string; only_unlocked?: boolean }
+  ) => {
+    const sp = new URLSearchParams();
+    if (params?.category && params.category !== "all") sp.set("category", params.category);
+    if (params?.legend) sp.set("legend", params.legend);
+    if (params?.only_unlocked) sp.set("only_unlocked", "true");
+    const qs = sp.toString();
+    return req<any>(`/api/careers/${cid}/skins${qs ? `?${qs}` : ""}`);
+  },
+  buySkin: (cid: number, skin_id: string) =>
+    req<{
+      ok: boolean;
+      skin_id: string;
+      name: string;
+      legend_name: string;
+      category: string;
+      equipped_on_main: boolean;
+      new_cash: number;
+      message: string;
+    }>(`/api/careers/${cid}/skins/buy`, {
+      method: "POST",
+      body: JSON.stringify({ skin_id }),
+    }),
+  equipSkin: (cid: number, legend_name: string, skin_id: string | null) =>
+    req<{ ok: boolean; legend_name: string; skin_id: string | null; message: string }>(
+      `/api/careers/${cid}/skins/equip`,
+      {
+        method: "POST",
+        body: JSON.stringify({ legend_name, skin_id }),
+      }
+    ),
+
+  // Secret Relationships (Zattana & Hidden Secret Protocol) + Gemini-Powered Chat
+  unlockSecretProtocol: (cid: number, player_id: number) =>
+    req<{
+      activated: boolean;
+      newly_activated?: boolean;
+      character_key?: string;
+      player_id?: number;
+      name?: string;
+      message?: string;
+      relationship?: any;
+    }>(`/api/careers/${cid}/relationships/unlock-secret-protocol`, {
+      method: "POST",
+      body: JSON.stringify({ player_id }),
+    }),
+  getCharacterRelationship: (cid: number, characterKey = "zattana") =>
+    req<any>(`/api/careers/${cid}/relationships/${encodeURIComponent(characterKey)}`),
+  sendCharacterChat: (cid: number, message: string, characterKey = "zattana") =>
+    req<any>(`/api/careers/${cid}/relationships/${encodeURIComponent(characterKey)}/chat`, {
+      method: "POST",
+      body: JSON.stringify({ message }),
+    }),
+  performCharacterAction: (
+    cid: number,
+    action: "coffee_date" | "private_sparring" | "watch_vods" | "send_gift" | "confess",
+    characterKey = "zattana"
+  ) =>
+    req<any>(`/api/careers/${cid}/relationships/${encodeURIComponent(characterKey)}/action`, {
+      method: "POST",
+      body: JSON.stringify({ action }),
+    }),
   getZattanaRelationship: (cid: number) => req<any>(`/api/careers/${cid}/relationships/zattana`),
   sendZattanaChat: (cid: number, message: string) =>
     req<any>(`/api/careers/${cid}/relationships/zattana/chat`, {

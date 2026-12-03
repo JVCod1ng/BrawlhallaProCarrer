@@ -270,9 +270,9 @@ def evaluate_duo_invite(
         synergy_tags.append("SINERGIA DE AMIGO (+12 Química)")
     syn_msg = f" Bônus: {' + '.join(synergy_tags)}!" if synergy_tags else ""
 
-    z_unlock = unlock_zattana_duo_potential(conn, career_id) if is_zattana else None
+    z_unlock = unlock_zattana_duo_potential(conn, career_id, player_id=target["id"]) if is_zattana else None
     z_msg = (
-        f" ✨ POTENCIAL OCULTO DESBLOQUEADO! O Overall de {target['name']} agora acompanha o seu ({z_unlock['new_overall']} OVR)!"
+        f" ✨ POTENCIAL OCULTO DESPERTADO! Conforme vocês jogarem juntos, o Overall de {target['name']} ({z_unlock['new_overall']} OVR) vai crescer gradualmente até acompanhar o seu!"
         if (z_unlock and z_unlock.get("newly_unlocked"))
         else ""
     )

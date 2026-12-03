@@ -108,6 +108,14 @@ MIGRATIONS = [
     ("games", "p1_c_legend", "ALTER TABLE games ADD COLUMN p1_c_legend TEXT DEFAULT NULL"),
     ("games", "p2_c_legend", "ALTER TABLE games ADD COLUMN p2_c_legend TEXT DEFAULT NULL"),
     ("trios", "pr_recent", "ALTER TABLE trios ADD COLUMN pr_recent REAL NOT NULL DEFAULT 0.0"),
+    ("players", "equipped_skin_id", "ALTER TABLE players ADD COLUMN equipped_skin_id TEXT DEFAULT NULL"),
+    ("character_relationships", "first_met_date", "ALTER TABLE character_relationships ADD COLUMN first_met_date TEXT DEFAULT NULL"),
+    ("character_relationships", "last_gift_date", "ALTER TABLE character_relationships ADD COLUMN last_gift_date TEXT DEFAULT NULL"),
+    ("character_relationships", "last_proactive_date", "ALTER TABLE character_relationships ADD COLUMN last_proactive_date TEXT DEFAULT NULL"),
+    ("character_relationships", "duo_games_progress", "ALTER TABLE character_relationships ADD COLUMN duo_games_progress INTEGER NOT NULL DEFAULT 0"),
+    ("character_relationships", "base_overall", "ALTER TABLE character_relationships ADD COLUMN base_overall INTEGER NOT NULL DEFAULT 76"),
+    ("character_relationships", "base_potential", "ALTER TABLE character_relationships ADD COLUMN base_potential INTEGER NOT NULL DEFAULT 79"),
+    ("character_chat_messages", "is_read", "ALTER TABLE character_chat_messages ADD COLUMN is_read INTEGER NOT NULL DEFAULT 1"),
 ]
 
 
@@ -407,13 +415,18 @@ def init_db(db_path: Optional[Path] = None) -> None:
             has_char_rel = chk.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='character_relationships'"
             ).fetchone()
+            has_player_skins = chk.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='player_skins'"
+            ).fetchone()
             chk.close()
             if (
                 "elo_2v2_individual" not in p_cols
                 or "equipped_title" not in p_cols
+                or "equipped_skin_id" not in p_cols
                 or "elo_3v3" not in p_cols
                 or "main_legend_xp" not in p_cols
                 or not has_char_rel
+                or not has_player_skins
             ):
                 from app.updater import backup_save_database
                 from app.version import APP_VERSION

@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS players (
     pr_score_3v3        REAL NOT NULL DEFAULT 0.0,
     main_legend_xp      INTEGER NOT NULL DEFAULT 0,
     equipped_title      TEXT DEFAULT NULL,
+    equipped_skin_id    TEXT DEFAULT NULL,
     api_tier            TEXT DEFAULT NULL,
     stats_enriched      INTEGER NOT NULL DEFAULT 0,
     circuit_points_1v1  INTEGER NOT NULL DEFAULT 0,
@@ -588,11 +589,17 @@ CREATE TABLE IF NOT EXISTS character_relationships (
     player_id                 INTEGER NOT NULL,
     character_key             TEXT NOT NULL,
     relationship_stage        TEXT NOT NULL DEFAULT 'stranger',
-    affinity                  INTEGER NOT NULL DEFAULT 15,
+    affinity                  INTEGER NOT NULL DEFAULT 5,
     secret_potential_unlocked INTEGER NOT NULL DEFAULT 0,
     is_dating                 INTEGER NOT NULL DEFAULT 0,
     dating_since_date         TEXT DEFAULT NULL,
     last_interaction_date     TEXT DEFAULT NULL,
+    first_met_date            TEXT DEFAULT NULL,
+    last_gift_date            TEXT DEFAULT NULL,
+    last_proactive_date       TEXT DEFAULT NULL,
+    duo_games_progress        INTEGER NOT NULL DEFAULT 0,
+    base_overall              INTEGER NOT NULL DEFAULT 76,
+    base_potential            INTEGER NOT NULL DEFAULT 79,
     memories_json             TEXT NOT NULL DEFAULT '[]',
     created_at                TEXT NOT NULL,
     updated_at                TEXT NOT NULL,
@@ -608,14 +615,29 @@ CREATE TABLE IF NOT EXISTS character_chat_messages (
     sender           TEXT NOT NULL,
     content          TEXT NOT NULL,
     powered_by       TEXT NOT NULL DEFAULT 'local',
+    is_read          INTEGER NOT NULL DEFAULT 1,
     event_date       TEXT DEFAULT NULL,
     created_at       TEXT NOT NULL,
     FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
     FOREIGN KEY (relationship_id) REFERENCES character_relationships(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS player_skins (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id    INTEGER NOT NULL,
+    player_id    INTEGER NOT NULL,
+    skin_id      TEXT NOT NULL,
+    legend_name  TEXT NOT NULL,
+    is_equipped  INTEGER NOT NULL DEFAULT 0,
+    purchased_at TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE CASCADE,
+    UNIQUE (career_id, player_id, skin_id)
+);
+
 CREATE INDEX IF NOT EXISTS idx_char_rel_career ON character_relationships(career_id, character_key);
 CREATE INDEX IF NOT EXISTS idx_char_chat_rel ON character_chat_messages(relationship_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_player_skins_player ON player_skins(career_id, player_id, legend_name);
 
 CREATE INDEX IF NOT EXISTS idx_players_career_elo1 ON players(career_id, elo_1v1 DESC);
 CREATE INDEX IF NOT EXISTS idx_players_career_region_elo ON players(career_id, region, elo_1v1 DESC);

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  Clock,
   Coffee,
   Film,
   Gift,
@@ -17,11 +18,17 @@ import { LegendAvatar } from "./UiKit";
 
 export function ZattanaChatModal({
   careerId,
+  characterKey = "zattana",
+  initialName,
+  initialPortrait,
   onClose,
   onUpdated,
   onNotify,
 }: {
   careerId: number;
+  characterKey?: string;
+  initialName?: string;
+  initialPortrait?: string;
   onClose: () => void;
   onUpdated?: () => Promise<void>;
   onNotify: (msg: string, kind?: "ok" | "err") => void;
@@ -42,7 +49,7 @@ export function ZattanaChatModal({
 
   async function load() {
     try {
-      const data = await api.getZattanaRelationship(careerId);
+      const data = await api.getCharacterRelationship(careerId, characterKey);
       setRel(data);
       if (data?.gemini?.model) setModelInput(data.gemini.model);
     } catch (err: any) {
@@ -52,9 +59,17 @@ export function ZattanaChatModal({
     }
   }
 
+  function handleClose() {
+    onClose();
+    if (onUpdated) {
+      void onUpdated();
+    }
+  }
+
   useEffect(() => {
+    setLoading(true);
     load();
-  }, [careerId]);
+  }, [careerId, characterKey]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -67,7 +82,7 @@ export function ZattanaChatModal({
     setSending(true);
     setInput("");
     try {
-      const res = await api.sendZattanaChat(careerId, txt);
+      const res = await api.sendCharacterChat(careerId, txt, characterKey);
       if (res.relationship) setRel(res.relationship);
       if (onUpdated) await onUpdated();
     } catch (err: any) {
@@ -83,7 +98,7 @@ export function ZattanaChatModal({
   ) {
     setActionBusy(true);
     try {
-      const res = await api.performZattanaAction(careerId, action);
+      const res = await api.performCharacterAction(careerId, action, characterKey);
       if (res.relationship) setRel(res.relationship);
       onNotify(res.message || "Interação concluída!");
       if (onUpdated) await onUpdated();
@@ -106,7 +121,7 @@ export function ZattanaChatModal({
       setSettingsOpen(false);
       onNotify(
         res.configured
-          ? `Gemini AI ativado (${res.model})! Zattana agora responde com IA generativa.`
+          ? `Gemini AI ativado (${res.model})! ${rel?.display_name || "Chat"} agora responde com IA generativa.`
           : "Configuração do Gemini atualizada."
       );
       await load();
@@ -130,6 +145,16 @@ export function ZattanaChatModal({
     }
   }
 
+  const charName = rel?.display_name || rel?.name || initialName || (characterKey === "4nto" ? "4nto" : "Zattana");
+  const avatarSrc = rel?.legend_portrait || initialPortrait || (characterKey === "zattana" ? "/assets/skins/chun_li.svg" : "");
+  const legendLabel = rel?.display_legend || rel?.main_legend || "Wu Shang";
+  const hangoutCd = Number(rel?.hangout_cooldown_left ?? 0);
+  const giftCd = Number(rel?.gift_cooldown_left ?? 0);
+  const giftCost = Number(rel?.gift_cost ?? 600);
+  const minConfessAff = Number(rel?.confess_min_affinity ?? 85);
+  const minConfessDays = Number(rel?.confess_min_days ?? 21);
+  const daysMet = Number(rel?.days_met ?? 0);
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
       <div className="w-full max-w-2xl rounded-2xl border-2 border-[#a855f7]/70 bg-gradient-to-b from-[#171226] via-[#111827] to-[#0b111c] shadow-[0_0_50px_rgba(168,85,247,0.28)] overflow-hidden flex flex-col max-h-[88vh]">
@@ -138,8 +163,8 @@ export function ZattanaChatModal({
           <div className="flex items-center gap-3 min-w-0">
             <div className="relative shrink-0">
               <LegendAvatar
-                src={rel?.legend_portrait || "/assets/legends/brynn.png"}
-                name={rel?.name || "Zattana"}
+                src={avatarSrc}
+                name={charName}
                 size="md"
                 borderColor={rel?.is_dating ? "#f43f5e" : "#c084fc"}
               />
@@ -147,7 +172,7 @@ export function ZattanaChatModal({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base font-bold text-white truncate">{rel?.name || "Zattana"}</h2>
+                <h2 className="text-base font-bold text-white truncate">{rel?.name || charName}</h2>
                 {rel && (
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
@@ -175,11 +200,19 @@ export function ZattanaChatModal({
               </div>
               {rel && (
                 <div className="flex items-center gap-2.5 text-[11px] text-[#b4a7cc] mt-0.5 flex-wrap">
-                  <span>Main {rel.main_legend} • {rel.overall} OVR</span>
+                  <span>Main {legendLabel} • {rel.overall}/{rel.potential} OVR</span>
                   <span>•</span>
-                  <span className="inline-flex items-center gap-1 text-rose-300 font-num">
+                  <span
+                    className="inline-flex items-center gap-1 text-rose-300 font-num"
+                    title={`Evolução lenta: Namoro exige Afinidade ${minConfessAff}+ e ${minConfessDays}+ dias se conhecendo (atual: ${daysMet}d)`}
+                  >
                     <Heart className="w-3 h-3 fill-rose-400 text-rose-400" /> Afinidade {rel.affinity}/100
                   </span>
+                  {!rel.is_dating && (
+                    <span className="text-[10px] text-[#8ba5bf] font-num">
+                      ({daysMet}d se conhecendo)
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -196,7 +229,7 @@ export function ZattanaChatModal({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               className="p-2 rounded-lg bg-[#161c2e] border border-[#313e59] text-[#9cb5cc] hover:text-white hover:border-rose-400 cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -204,12 +237,15 @@ export function ZattanaChatModal({
           </div>
         </div>
 
-        {/* Active Secret Perks Strip */}
-        {rel && (rel.secret_potential_unlocked || rel.in_user_org || rel.is_dating) && (
+        {/* Active Secret Perks & Slow Affinity Progress Strip */}
+        {rel && (
           <div className="px-4 py-2 bg-[#120f21] border-b border-[#2b2042] flex flex-wrap items-center gap-2 text-[10px]">
             {rel.secret_potential_unlocked && (
               <span className="inline-flex items-center gap-1 rounded-md bg-[#2b1f44] border border-[#c084fc]/60 px-2 py-0.5 text-[#e9d5ff] font-semibold">
-                <Sparkles className="w-3 h-3 text-[#f5b935]" /> Potencial Oculto Ativo (OVR acompanha o seu: {rel.overall})
+                <Sparkles className="w-3 h-3 text-[#f5b935]" />
+                {rel.overall < rel.target_overall
+                  ? `Potencial Oculto em Evolução Gradual (${rel.overall} → ${rel.target_overall} OVR)`
+                  : `Potencial Oculto Ativo (${rel.overall} OVR acompanhando você)`}
               </span>
             )}
             {rel.in_user_org && (
@@ -217,9 +253,13 @@ export function ZattanaChatModal({
                 <Zap className="w-3 h-3 text-[#34d399]" /> Na sua ORG: Energia +{rel.org_energy_bonus}/dia
               </span>
             )}
-            {rel.is_dating && rel.dating_since_date && (
+            {rel.is_dating && rel.dating_since_date ? (
               <span className="inline-flex items-center gap-1 rounded-md bg-rose-950/70 border border-rose-500/50 px-2 py-0.5 text-rose-200 font-semibold">
                 <Heart className="w-3 h-3 fill-rose-400 text-rose-400" /> Namorando desde {rel.dating_since_date}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded-md bg-[#191630] border border-[#362c54] px-2 py-0.5 text-[#b4a7cc] font-num">
+                <Heart className="w-3 h-3 text-rose-400" /> Namoro: Afinidade {rel.affinity}/{minConfessAff} • {daysMet}/{minConfessDays} dias
               </span>
             )}
           </div>
@@ -302,9 +342,9 @@ export function ZattanaChatModal({
                 <div key={m.id} className={`flex ${isUser ? "justify-end" : "justify-start"} items-end gap-2`}>
                   {!isUser && (
                     <img
-                      src={rel?.legend_portrait || "/assets/legends/brynn.png"}
-                      alt="Zattana"
-                      className="w-7 h-7 rounded-full object-cover border border-purple-400/70 shrink-0"
+                      src={avatarSrc}
+                      alt={charName}
+                      className="w-7 h-7 rounded-full object-cover border border-purple-400/70 shrink-0 bg-[#0b1320]"
                     />
                   )}
                   <div
@@ -331,7 +371,7 @@ export function ZattanaChatModal({
           {sending && (
             <div className="flex items-center gap-2 text-xs text-purple-300 italic">
               <span className="w-2 h-2 rounded-full bg-purple-400 animate-ping" />
-              Zattana está digitando...
+              {charName} está digitando...
             </div>
           )}
           <div ref={bottomRef} />
@@ -342,39 +382,54 @@ export function ZattanaChatModal({
           <div className="px-4 py-2.5 bg-[#101322] border-t border-[#282342] flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              disabled={actionBusy || rel.acted_today}
+              disabled={actionBusy || hangoutCd > 0}
               onClick={() => handleAction("coffee_date")}
-              title={rel.acted_today ? "Já saiu com Zattana hoje" : "Sair juntos (+14 Afinidade, +8 Moral, +6 Energia)"}
+              title={
+                hangoutCd > 0
+                  ? `Aguarde ${hangoutCd} dia(s) para sair novamente`
+                  : "Sair juntos (+3 Afinidade, +8 Moral, +6 Energia • cooldown 3 dias)"
+              }
               className="rounded-lg border border-[#343056] bg-[#1a1830] hover:border-[#c084fc] px-2.5 py-1.5 text-[11px] text-[#e9d5ff] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
             >
-              <Coffee className="w-3.5 h-3.5 text-amber-300" /> Sair Juntos
+              <Coffee className="w-3.5 h-3.5 text-amber-300" />
+              Sair Juntos {hangoutCd > 0 ? `(${hangoutCd}d)` : "(+3)"}
             </button>
             <button
               type="button"
-              disabled={actionBusy || rel.acted_today}
+              disabled={actionBusy || hangoutCd > 0}
               onClick={() => handleAction("private_sparring")}
-              title="Treino privado com a Brynn dela (+10 Afinidade, +XP, +4 Química 2v2)"
+              title={
+                hangoutCd > 0
+                  ? `Aguarde ${hangoutCd} dia(s)`
+                  : `Treino privado com ${legendLabel} (+2 Afinidade, +XP, +4 Química & evolução gradual de Duo)`
+              }
               className="rounded-lg border border-[#343056] bg-[#1a1830] hover:border-[#38bdf8] px-2.5 py-1.5 text-[11px] text-[#dbeafe] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
             >
-              <Swords className="w-3.5 h-3.5 text-sky-400" /> Treino c/ Brynn
+              <Swords className="w-3.5 h-3.5 text-sky-400" />
+              Treinar {rel.equipped_skin_id === "chun_li" ? "Chun-Li" : rel.main_legend}
             </button>
             <button
               type="button"
-              disabled={actionBusy || rel.acted_today}
+              disabled={actionBusy || hangoutCd > 0}
               onClick={() => handleAction("watch_vods")}
-              title="Assistir Grand Finals juntos (+10 Afinidade, +6 Moral, +2 Forma)"
+              title="Assistir Grand Finals juntos (+2 Afinidade, +6 Moral, +2 Forma • cooldown 3 dias)"
               className="rounded-lg border border-[#343056] bg-[#1a1830] hover:border-[#34d399] px-2.5 py-1.5 text-[11px] text-[#d1fae5] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
             >
               <Film className="w-3.5 h-3.5 text-emerald-400" /> Ver Finals
             </button>
             <button
               type="button"
-              disabled={actionBusy}
+              disabled={actionBusy || giftCd > 0}
               onClick={() => handleAction("send_gift")}
-              title="Enviar presente especial (USD 250 • +18 Afinidade, +5 Moral)"
+              title={
+                giftCd > 0
+                  ? `Aguarde ${giftCd} dia(s) para outro presente`
+                  : `Enviar presente especial (USD ${giftCost} • +4 Afinidade, +5 Moral • cooldown 7 dias)`
+              }
               className="rounded-lg border border-[#343056] bg-[#1a1830] hover:border-[#f5b935] px-2.5 py-1.5 text-[11px] text-[#fef3c7] inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
             >
-              <Gift className="w-3.5 h-3.5 text-[#f5b935]" /> Presente ($250)
+              {giftCd > 0 ? <Clock className="w-3.5 h-3.5 text-amber-300" /> : <Gift className="w-3.5 h-3.5 text-[#f5b935]" />}
+              Presente {giftCd > 0 ? `(${giftCd}d)` : `($${giftCost})`}
             </button>
             {rel.can_confess && !rel.is_dating && (
               <button
@@ -395,7 +450,7 @@ export function ZattanaChatModal({
             type="text"
             value={input}
             onChange={(e) => setInput(e.target.value)}
-            placeholder="Envie uma mensagem para Zattana..."
+            placeholder={`Envie uma mensagem para ${charName}... (+1 Afinidade/dia)`}
             className="flex-1 rounded-xl border border-[#2d3857] bg-[#13192b] px-3.5 py-2.5 text-xs text-white placeholder-[#6b7ca0] focus:border-[#c084fc] focus:outline-none"
           />
           <button

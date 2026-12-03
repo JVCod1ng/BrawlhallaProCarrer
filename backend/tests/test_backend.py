@@ -2203,15 +2203,16 @@ def test_v13_camps_titles_placements_sync_phases_friend_expiry_and_zattana(isola
         inv_after = conn.execute("SELECT status FROM inbox_messages WHERE id = ?", (old_inv_id,)).fetchone()
         assert inv_after["status"] == "expired", f"Expected expired friend invite, got {inv_after['status']}"
 
-    # --- 5. SECRET FEATURE: ZATTANA (BRYNN 76/79, DUO HIDDEN POTENTIAL, GEMINI CHAT, GIRLFRIEND, ORG ENERGY BUFF) ---
+    # --- 5. SECRET FEATURE: ZATTANA (WU SHANG / CHUN-LI 76/79, GRADUAL DUO POTENTIAL, SLOW AFFINITY, GEMINI CHAT, ORG ENERGY BUFF) ---
     with db_mod.get_conn() as conn:
         z_row = conn.execute(
-            "SELECT id, name, main_legend, overall, potential, region FROM players WHERE career_id = ? AND brawlhalla_id = 999000777",
+            "SELECT id, name, main_legend, equipped_skin_id, overall, potential, region FROM players WHERE career_id = ? AND brawlhalla_id = 999000777",
             (cid,),
         ).fetchone()
         assert z_row is not None
         assert z_row["name"] == "Zattana"
-        assert z_row["main_legend"] == "Brynn"
+        assert z_row["main_legend"] == "Wu Shang"
+        assert z_row["equipped_skin_id"] == "chun_li"
         assert z_row["overall"] == 76 and z_row["potential"] == 79
         z_pid = z_row["id"]
 
@@ -2221,26 +2222,31 @@ def test_v13_camps_titles_placements_sync_phases_friend_expiry_and_zattana(isola
 
     z_prof_locked = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
     assert z_prof_locked["player"]["overall"] == 76 and z_prof_locked["player"]["potential"] == 79
+    assert z_prof_locked["player"]["legend_portrait"] == "/assets/skins/chun_li.svg"
     assert z_prof_locked["secret_relationship"]["secret_potential_unlocked"] is False
 
-    # Form Duo with Zattana -> UNLOCKS SECRET POTENTIAL -> Zattana OVR IMMEDIATELY mirrors user's 92 OVR!
+    # Form Duo with Zattana -> UNLOCKS SECRET POTENTIAL GRADUALLY (NOT instant jump to 92!)
     duo_z = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": z_pid, "role": "camp"}).json()
     assert duo_z["accepted"] is True and duo_z["zattana_potential_unlocked"] is True
     z_prof_unlocked = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
-    assert z_prof_unlocked["player"]["overall"] == 92
-    assert z_prof_unlocked["player"]["potential"] >= 96
+    assert 77 <= z_prof_unlocked["player"]["overall"] < 92
+    assert z_prof_unlocked["player"]["potential"] >= 81
     assert z_prof_unlocked["secret_relationship"]["secret_potential_unlocked"] is True
 
-    # Raise user to 96 OVR via HackTools -> Zattana AUTOMATICALLY accompanies to 96 OVR!
-    assert client.post(f"/api/careers/{cid}/profile/hacktools", json={"overall": 96, "potential": 99}).status_code == 200
-    z_prof_96 = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
-    assert z_prof_96["player"]["overall"] == 96
-
-    # Chat with Zattana + Life Interactions + Pedir em Namoro (Girlfriend!)
-    chat_res = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Oi Zattana! Adorei jogar 2v2 com a sua Brynn!"}).json()
+    # Chat with Zattana + Slow Affinity (confess MUST be blocked early!)
+    chat_res = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Oi Zattana! Adorei jogar 2v2 com a sua Chun-Li!"}).json()
     assert chat_res["ok"] is True and len(chat_res["reply_message"]["content"]) > 10
     date_res = client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "coffee_date"}).json()
-    assert date_res["ok"] is True and date_res["relationship"]["can_confess"] is True
+    assert date_res["ok"] is True and date_res["relationship"]["can_confess"] is False
+    # Early confess MUST fail with 400!
+    assert client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "confess"}).status_code == 400
+
+    # Once high affinity (85+) & >= 21 days met are earned -> Pedir em Namoro succeeds!
+    with db_mod.get_conn() as conn:
+        conn.execute(
+            "UPDATE character_relationships SET affinity = 86, first_met_date = '2025-12-01' WHERE career_id = ? AND character_key = 'zattana'",
+            (cid,),
+        )
     conf_res = client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "confess"}).json()
     assert conf_res["ok"] is True and conf_res["relationship"]["is_dating"] is True
     assert conf_res["relationship"]["relationship_stage"] == "girlfriend"
@@ -2270,6 +2276,172 @@ def test_v13_camps_titles_placements_sync_phases_friend_expiry_and_zattana(isola
     assert g_save["configured"] is True and g_save["key_hint"] == "AIza••••1234"
     g_clear = client.post("/api/ai/gemini-config", json={"api_key": ""}).json()
     assert g_clear["configured"] is False
+
+
+def test_v14_crossovers_skins_gradual_zattana_and_secret_4nto(isolated_db):
+    """
+    Verifies all v0.14.0-alpha features end-to-end:
+      1. Official Brawlhalla Crossovers, Battle Pass Final Skins & Mythic/Epic Shop Skins (127 SVGs on disk),
+         strictly gated behind Legend Level 50, purchasable, equippable/unequippable, reflected across Dashboard/Profile!
+      2. Zattana Rework: Wu Shang + Chun-Li Crossover, GRADUAL Hidden Duo Potential growth (matches/sparring/weeks),
+         MUCH slower Affinity (1/day chat cap, 3d hangout cooldown, 7d gift cooldown, 85+/21d confess bar),
+         and gradual proactive messages with unread badges!
+      3. Secret 7-Click Easter Egg Protocol on `4nto` (BH ID 2127719): completely hidden before 7 clicks,
+         silently ignored on other NPCs, unlocks full Zattana Protocol (Chat, gradual Duo growth, slow Affinity,
+         Girlfriend arc, proactive messages, and ORG Energy Recovery Buff) when triggered on `4nto`!
+    """
+    from app.data.skins import SKINS_CATALOG
+    from app.engine.relationships import ANTO_BH_ID, maybe_trigger_proactive_messages, progress_secret_duo_growth
+
+    # 1. Verify EVERY skin in SKINS_CATALOG has its authentic extracted vector SVG on disk!
+    skins_dir = Path(__file__).resolve().parents[2] / "frontend" / "public" / "assets" / "skins"
+    assert len(SKINS_CATALOG) >= 120
+    cats = {s.category for s in SKINS_CATALOG}
+    assert cats == {"crossover", "battle_pass", "mythic"}
+    for s in SKINS_CATALOG:
+        svg_f = skins_dir / s.portrait_file
+        assert svg_f.exists() and svg_f.stat().st_size > 1000, f"Missing/empty SVG for {s.skin_id}"
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "V14Tester",
+            "region": "BRZ",
+            "main_legend": "Mordex",
+            "archetype": "Rushdown",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+    dash0 = client.get(f"/api/careers/{cid}/dashboard").json()
+    uid = dash0["user"]["id"]
+
+    # Give plenty of cash, keep Mordex at Lv. 20 -> buying Mordex skins MUST fail until Lv. 50!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET cash = 300000 WHERE id = ?", (cid,))
+        conn.execute("UPDATE players SET main_legend_level = 20 WHERE id = ?", (uid,))
+        conn.execute("UPDATE player_legend_xp SET level = 20 WHERE player_id = ? AND legend_name = 'Mordex'", (uid,))
+
+    store_locked = client.get(f"/api/careers/{cid}/skins?legend=Mordex").json()
+    assert len(store_locked["skins"]) >= 4  # Tai Lung, Daimio, Octavius, Termidex, Ascended Mordex!
+    assert all(not s["is_unlocked"] for s in store_locked["skins"])
+    assert client.post(f"/api/careers/{cid}/skins/buy", json={"skin_id": "ascended_mordex"}).status_code == 400
+
+    # Reach Lv. 50 on Mordex -> ALL Mordex Crossovers, BP Final & Mythic Skins unlock!
+    assert client.post(f"/api/careers/{cid}/profile/hacktools", json={"main_legend_level": 50}).status_code == 200
+    store_50 = client.get(f"/api/careers/{cid}/skins?legend=Mordex").json()
+    assert all(s["is_unlocked"] for s in store_50["skins"])
+
+    # Buy Ascended Mordex (Mythic) + Tai Lung (Crossover) -> auto-equips & renders on Dashboard & Profile!
+    buy_m = client.post(f"/api/careers/{cid}/skins/buy", json={"skin_id": "ascended_mordex"})
+    assert buy_m.status_code == 200 and buy_m.json()["equipped_on_main"] is True
+    dash_m = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_m["user"]["legend_portrait"] == "/assets/skins/ascended_mordex.svg"
+    assert dash_m["user"]["equipped_skin_name"] == "Ascended Mordex"
+
+    # Buy Battle Pass Final Skin (Octavius Mordex) & switch between owned skins + Classic!
+    assert client.post(f"/api/careers/{cid}/skins/buy", json={"skin_id": "octavius_mordex"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/skins/buy", json={"skin_id": "tai_lung"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/skins/equip", json={"legend_name": "Mordex", "skin_id": "tai_lung"}).status_code == 200
+    prof_tl = client.get(f"/api/careers/{cid}/players/{uid}/profile").json()
+    assert prof_tl["player"]["legend_portrait"] == "/assets/skins/tai_lung.svg"
+    assert prof_tl["player"]["equipped_skin_name"] == "Tai Lung"
+
+    # Restore Classic Mordex!
+    assert client.post(f"/api/careers/{cid}/skins/equip", json={"legend_name": "Mordex", "skin_id": None}).status_code == 200
+    prof_cl = client.get(f"/api/careers/{cid}/players/{uid}/profile").json()
+    assert prof_cl["player"]["legend_portrait"] == "/assets/legends/mordex.png"
+
+    # 2. Zattana Gradual Growth + Ultra-Slow Affinity + Proactive Messages
+    with db_mod.get_conn() as conn:
+        z_pid = conn.execute("SELECT id FROM players WHERE career_id = ? AND brawlhalla_id = 999000777", (cid,)).fetchone()["id"]
+        conn.execute("UPDATE players SET overall = 94, potential = 98 WHERE id = ?", (uid,))
+
+    # Chat twice on same day -> ONLY +1 affinity on 1st message, +0 on 2nd!
+    c1 = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Oi Chun-Li!"}).json()
+    c2 = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Tudo bem?"}).json()
+    assert c1["affinity_gained"] == 1 and c2["affinity_gained"] == 0
+
+    # Hangout cooldown (3 days) & Gift cooldown (7 days) strictly enforced!
+    assert client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "coffee_date"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "watch_vods"}).status_code == 400
+    assert client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "send_gift"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/relationships/zattana/action", json={"action": "send_gift"}).status_code == 400
+
+    # Gradual Duo growth: invite Duo -> +1 OVR initially (77), then playing matches & weekly tick gradually grows her!
+    inv_z = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": z_pid, "role": "camp"}).json()
+    assert inv_z["accepted"] is True
+    ovr_after_invite = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()["player"]["overall"]
+    assert ovr_after_invite == 77
+    with db_mod.get_conn() as conn:
+        ev1 = progress_secret_duo_growth(conn, cid, character_key="zattana", trigger="match", games_played=3)
+        assert len(ev1) == 1 and ev1[0]["new_overall"] == 78
+        ev2 = progress_secret_duo_growth(conn, cid, character_key="zattana", trigger="week")
+        assert len(ev2) == 1 and ev2[0]["new_overall"] == 79
+
+        # Proactive message triggers unread badge -> opening chat clears it to 0!
+        conn.execute("UPDATE character_relationships SET relationship_stage = 'friend', last_proactive_date = NULL WHERE career_id = ? AND character_key = 'zattana'", (cid,))
+        sent = maybe_trigger_proactive_messages(
+            conn, cid, "2026-01-20",
+            event_context={"type": "tournament", "tournament_name": "BRZ Winter 2026", "placement": 1},
+        )
+        assert any(s["character_key"] == "zattana" for s in sent)
+
+    prof_unread = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
+    assert prof_unread["secret_relationship"]["unread_count"] >= 1
+    # Opening chat clears unread count to 0!
+    chat_opened = client.get(f"/api/careers/{cid}/relationships/zattana").json()
+    assert chat_opened["unread_count"] == 0
+
+    # 3. Secret 7-Click Easter Egg Protocol on `4nto` (BH ID 2127719)!
+    with db_mod.get_conn() as conn:
+        anto_row = conn.execute(
+            "SELECT id, name, overall FROM players WHERE career_id = ? AND brawlhalla_id = ?",
+            (cid, ANTO_BH_ID),
+        ).fetchone()
+        assert anto_row is not None, "4nto must exist in master BRZ roster!"
+        anto_pid = anto_row["id"]
+        other_npc = conn.execute(
+            "SELECT id FROM players WHERE career_id = ? AND is_user = 0 AND id NOT IN (?, ?) LIMIT 1",
+            (cid, z_pid, anto_pid),
+        ).fetchone()["id"]
+
+    # BEFORE 7 clicks: 4nto has ZERO secret_relationship hint!
+    anto_before = client.get(f"/api/careers/{cid}/players/{anto_pid}/profile").json()
+    assert anto_before["secret_relationship"] is None
+    assert client.get(f"/api/careers/{cid}/relationships/4nto").status_code == 404
+
+    # Clicking 7x on a random NPC silently returns activated=False!
+    rand_res = client.post(f"/api/careers/{cid}/relationships/unlock-secret-protocol", json={"player_id": other_npc}).json()
+    assert rand_res["activated"] is False
+
+    # Clicking 7x on 4nto secretly activates the ENTIRE Zattana Protocol on her!
+    unlock_4nto = client.post(f"/api/careers/{cid}/relationships/unlock-secret-protocol", json={"player_id": anto_pid}).json()
+    assert unlock_4nto["activated"] is True and unlock_4nto["newly_activated"] is True
+    assert unlock_4nto["character_key"] == "4nto"
+
+    anto_after = client.get(f"/api/careers/{cid}/players/{anto_pid}/profile").json()
+    assert anto_after["secret_relationship"] is not None
+    assert anto_after["secret_relationship"]["character_key"] == "4nto"
+    assert anto_after["secret_relationship"]["can_chat"] is True
+
+    # Chat & Actions work identically on 4nto!
+    chat_4 = client.post(f"/api/careers/{cid}/relationships/4nto/chat", json={"message": "Salve 4nto! Seu Imugi é insano!"}).json()
+    assert chat_4["ok"] is True and len(chat_4["reply_message"]["content"]) > 10
+    date_4 = client.post(f"/api/careers/{cid}/relationships/4nto/action", json={"action": "coffee_date"}).json()
+    assert date_4["ok"] is True
+
+    # Signing 4nto to user's ORG grants the SAME Energy Recovery Buff (+12/day)!
+    assert client.post(f"/api/careers/{cid}/org/create", json={"name": "Anto Club", "tag": "ANT", "color_hex": "#38bdf8", "region": "BRZ"}).status_code == 200
+    with db_mod.get_conn() as conn:
+        org_id = conn.execute("SELECT id FROM organizations WHERE career_id = ? AND is_user_owned = 1", (cid,)).fetchone()["id"]
+        conn.execute("UPDATE players SET organization_id = ? WHERE id = ?", (org_id, anto_pid))
+    dash_4 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_4["career"]["zattana_org_energy_buff"] is True
+    assert dash_4["career"]["daily_energy_recovery"] >= 22
+
 
 
 

@@ -1170,7 +1170,7 @@ def create_ranked_series(
         p_id = user_duo["player2_id"] if user_duo["player1_id"] == user["id"] else user_duo["player1_id"]
         from app.engine.relationships import is_player_zattana, unlock_zattana_duo_potential
         if is_player_zattana(conn, career_id, p_id):
-            unlock_zattana_duo_potential(conn, career_id)
+            unlock_zattana_duo_potential(conn, career_id, player_id=p_id)
         partner = conn.execute(
             "SELECT id, COALESCE(elo_2v2_individual, elo_2v2, 1500) AS ind2 FROM players WHERE id = ?",
             (p_id,),
@@ -1370,7 +1370,7 @@ def spam_ranked_session(
         opp_ids = [x for x in (s_row["p2_a_id"], s_row["p2_b_id"], p2c_val) if x]
         opp_rows = conn.execute(
             f"""
-            SELECT p.id, p.name, p.elo_1v1, p.main_legend, o.name AS org_name, o.tag AS org_tag
+            SELECT p.id, p.name, p.elo_1v1, p.main_legend, p.equipped_skin_id, o.name AS org_name, o.tag AS org_tag
             FROM players p LEFT JOIN organizations o ON o.id = p.organization_id
             WHERE p.id IN ({','.join('?' * len(opp_ids))})
             """,
@@ -1378,7 +1378,9 @@ def spam_ranked_session(
         ).fetchall()
         sep = " / " if mode == "3v3" else " & "
         opp_label = sep.join(format_tagged_name(o["name"], o["org_name"], o["org_tag"]) for o in opp_rows) if opp_rows else "Adversário"
-        opp_portrait = legend_portrait_url(sim.p2_a_legend or (opp_rows[0]["main_legend"] if opp_rows else "Orion"))
+        from app.data.skins import resolve_player_portrait
+        opp_leg_eff = sim.p2_a_legend or (opp_rows[0]["main_legend"] if opp_rows else "Orion")
+        opp_portrait = resolve_player_portrait(opp_leg_eff, opp_rows[0]["equipped_skin_id"] if opp_rows else None)
         opp_elo = opp_rows[0]["elo_1v1"] if opp_rows else 1500
 
         user_ind2_entry = None
@@ -1700,10 +1702,13 @@ def advance_day(
         "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'luxury_gaming_house' AND purchased = 1",
         (career_id,),
     ).fetchone()
-    from app.engine.relationships import get_zattana_energy_bonus, sync_zattana_secret_potential
+    from app.engine.relationships import (
+        get_zattana_energy_bonus,
+        maybe_trigger_proactive_messages,
+        progress_secret_duo_growth,
+    )
     z_energy_bonus = get_zattana_energy_bonus(conn, career_id)["daily_bonus"]
     daily_energy_rec = 10 + (3 if psych else 0) + (5 if luxury else 0) + z_energy_bonus
-    sync_zattana_secret_potential(conn, career_id)
 
     now = datetime.now().isoformat(timespec="seconds")
     rng = random.Random()
@@ -1820,9 +1825,13 @@ def advance_day(
             from app.engine.duo_interactions import maybe_trigger_daily_duo_interaction
             maybe_trigger_daily_duo_interaction(conn, career_id, iso_str, rng=rng)
 
+        # Gradual proactive messages from Zattana (and unlocked secret characters) over time!
+        maybe_trigger_proactive_messages(conn, career_id, iso_str, rng=rng)
+
         # Monday = Weekly Settlement + Full Living World Tick + Career Offers
         if next_d.weekday() == 0:
             mondays_settled += 1
+            progress_secret_duo_growth(conn, career_id, trigger="week")
             total_weekly_income += _settle_monday_personal_income(
                 conn, career_id, user_id, new_season, new_week, iso_str, now
             )

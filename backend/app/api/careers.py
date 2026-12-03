@@ -19,6 +19,8 @@ from app.data.legends import (
     legend_portrait_url,
     normalize_legend,
 )
+from app.data.skins import resolve_player_portrait, skin_metadata_for_legend
+from app.engine.skins import sync_equipped_skin_for_main_legend
 from app.data.maps import TOURNAMENT_MAPS_1V1, TOURNAMENT_MAPS_2V2
 from app.data.world_seed import ARCHETYPES, create_new_career
 from app.db.database import get_conn
@@ -114,7 +116,7 @@ def list_careers() -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT c.*, p.name AS player_name, p.main_legend, p.overall, p.potential,
+            SELECT c.*, p.name AS player_name, p.main_legend, p.equipped_skin_id, p.overall, p.potential,
                    p.elo_1v1, p.elo_2v2, p.wins_1v1, p.titles_1v1, p.titles_2v2,
                    o.name AS org_name, o.color_hex AS org_color
             FROM careers c
@@ -130,7 +132,7 @@ def list_careers() -> list[dict]:
             d["current_date"] = c_date.isoformat()
             d["date_short"] = format_date_short_pt(c_date)
             d["date_compact"] = format_date_compact_pt(c_date)
-            d["legend_portrait"] = legend_portrait_url(d.get("main_legend") or "Mordex")
+            d["legend_portrait"] = resolve_player_portrait(d.get("main_legend") or "Mordex", d.get("equipped_skin_id"))
             is_val = (
                 is_player_live_valhallan(
                     conn, r["id"], r["user_player_id"], r["region"], r["elo_1v1"] or 1500, r["wins_1v1"] or 0
@@ -185,6 +187,7 @@ def delete_career(career_id: int) -> dict:
                 "tournaments",
                 "character_chat_messages",
                 "character_relationships",
+                "player_skins",
                 "duo_interactions",
                 "duo_comp_mastery",
                 "duos",
@@ -234,6 +237,7 @@ def update_career_settings(career_id: int, req: UpdateSettingsRequest) -> dict:
                 "UPDATE players SET main_legend = ?, main_legend_level = ?, weapon1 = ?, weapon2 = ? WHERE id = ?",
                 (leg, new_mlv, info.weapon1, info.weapon2, c["user_player_id"]),
             )
+            sync_equipped_skin_for_main_legend(conn, career_id, c["user_player_id"])
         if req.secondary_legend:
             leg2 = normalize_legend(req.secondary_legend)
             conn.execute("UPDATE players SET secondary_legend = ? WHERE id = ?", (leg2, c["user_player_id"]))
@@ -306,7 +310,7 @@ def get_dashboard(career_id: int) -> dict:
             chem_mod = chemistry_to_bot_modifier(duo_row["chemistry"], same_org=same_org_duo)
             bot_info = overall_to_bot_difficulty(partner["overall"], chem_mod)
             p_dict = dict(partner)
-            p_dict["legend_portrait"] = legend_portrait_url(partner["main_legend"])
+            p_dict["legend_portrait"] = resolve_player_portrait(partner["main_legend"], partner["equipped_skin_id"])
             p_dict["tagged_name"] = format_tagged_name(partner["name"], partner["org_name"], partner["org_tag"])
             p_dict.update(build_player_prestige_fields(conn, partner))
             duo_is_val = is_duo_live_valhallan(
@@ -377,7 +381,7 @@ def get_dashboard(career_id: int) -> dict:
             if opp_ids:
                 opps = conn.execute(
                     f"""
-                    SELECT p.name, p.overall, p.main_legend, o.name AS org_name
+                    SELECT p.name, p.overall, p.main_legend, p.equipped_skin_id, o.name AS org_name
                     FROM players p LEFT JOIN organizations o ON o.id = p.organization_id
                     WHERE p.id IN ({','.join('?' * len(opp_ids))})
                     """,
@@ -386,7 +390,7 @@ def get_dashboard(career_id: int) -> dict:
                 s["opponent_label"] = " & ".join(format_tagged_name(o["name"], o["org_name"]) for o in opps)
                 s["opponent_overall"] = round(sum(o["overall"] for o in opps) / len(opps))
                 s["opponent_bot_difficulty"] = overall_to_bot_difficulty(s["opponent_overall"]).difficulty
-                s["opponent_portrait"] = legend_portrait_url(opps[0]["main_legend"])
+                s["opponent_portrait"] = resolve_player_portrait(opps[0]["main_legend"], opps[0]["equipped_skin_id"])
             else:
                 s["opponent_label"] = "TBD"
 
@@ -480,7 +484,7 @@ def get_dashboard(career_id: int) -> dict:
         friends_list = get_friends_list(conn, career_id)
         from app.engine.duo_interactions import list_duo_interactions
         duo_interactions_data = list_duo_interactions(conn, career_id)
-        from app.engine.relationships import ZATTANA_KEY, get_zattana_energy_bonus
+        from app.engine.relationships import get_zattana_energy_bonus, list_active_secret_bonds_for_dashboard
         z_eb = get_zattana_energy_bonus(conn, career_id)
         psych_up = conn.execute(
             "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'sports_psychologist' AND purchased = 1",
@@ -491,35 +495,8 @@ def get_dashboard(career_id: int) -> dict:
             (career_id,),
         ).fetchone()
         daily_energy_rec = 10 + (3 if psych_up else 0) + (5 if lux_up else 0) + z_eb["daily_bonus"]
-        z_rel_dash = conn.execute(
-            """
-            SELECT cr.player_id, cr.relationship_stage, cr.affinity, cr.is_dating,
-                   cr.secret_potential_unlocked, p.name, p.main_legend, p.overall
-            FROM character_relationships cr
-            JOIN players p ON p.id = cr.player_id
-            WHERE cr.career_id = ? AND cr.character_key = ?
-              AND (cr.is_dating = 1 OR cr.secret_potential_unlocked = 1 OR cr.relationship_stage != 'stranger')
-            LIMIT 1
-            """,
-            (career_id, ZATTANA_KEY),
-        ).fetchone()
-        secret_bond = (
-            {
-                "player_id": z_rel_dash["player_id"],
-                "name": z_rel_dash["name"],
-                "main_legend": z_rel_dash["main_legend"],
-                "legend_portrait": legend_portrait_url(z_rel_dash["main_legend"]),
-                "overall": z_rel_dash["overall"],
-                "relationship_stage": z_rel_dash["relationship_stage"],
-                "affinity": z_rel_dash["affinity"],
-                "is_dating": bool(z_rel_dash["is_dating"]),
-                "secret_potential_unlocked": bool(z_rel_dash["secret_potential_unlocked"]),
-                "org_energy_buff": z_eb["active"],
-                "org_energy_bonus": z_eb["daily_bonus"],
-            }
-            if z_rel_dash
-            else None
-        )
+        secret_bonds = list_active_secret_bonds_for_dashboard(conn, career_id)
+        secret_bond = secret_bonds[0] if secret_bonds else None
 
     if career["replays_dir"] and str(watcher_manager.watch_dir) != career["replays_dir"]:
         watcher_manager.start(Path(career["replays_dir"]))
@@ -541,7 +518,12 @@ def get_dashboard(career_id: int) -> dict:
     user_dict["pr_rank_region_1v1"] = pr_rank_region_1v1
     user_dict["pr_score_1v1"] = round(float(user["pr_score_1v1"] or 0.0), 1)
     user_dict["total_players"] = total_players
-    user_dict["legend_portrait"] = legend_portrait_url(user["main_legend"])
+    u_skin = skin_metadata_for_legend(user["main_legend"], user["equipped_skin_id"])
+    user_dict["legend_portrait"] = u_skin["portrait"]
+    user_dict["equipped_skin_id"] = u_skin["equipped_skin_id"]
+    user_dict["equipped_skin_name"] = u_skin["equipped_skin_name"]
+    user_dict["equipped_skin_category"] = u_skin["equipped_skin_category"]
+    user_dict["equipped_skin_origin"] = u_skin["equipped_skin_origin"]
     user_dict["tagged_name"] = format_tagged_name(user["name"], user["org_name"], user["org_tag"])
     user_dict["md10_1v1_games"] = md10_1v1_games
     user_dict["md10_1v1_completed"] = md10_1v1_done
@@ -579,6 +561,7 @@ def get_dashboard(career_id: int) -> dict:
         "active_duo": active_duo,
         "duo_interactions": duo_interactions_data,
         "secret_bond": secret_bond,
+        "secret_bonds": secret_bonds,
         "active_contract": dict(contract) if contract else None,
         "active_sponsors": active_sponsors,
         "active_series": active_series,

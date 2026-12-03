@@ -70,11 +70,13 @@ export function DashboardPage({
   onNotify: (msg: string, kind?: "ok" | "err") => void;
 }) {
   const [busy, setBusy] = useState(false);
-  const [zattanaChatOpen, setZattanaChatOpen] = useState(false);
+  const [chatCharKey, setChatCharKey] = useState<string | null>(null);
   const { career, user, active_duo, active_contract, active_series, next_event, schedule, news } = data;
   const upcomingEvents = data.upcoming_events ?? schedule;
   const pendingCampInvites = data.pending_camp_invites ?? [];
   const friends = data.friends ?? [];
+  const secretBonds = data.secret_bonds ?? (data.secret_bond ? [data.secret_bond] : []);
+  const unreadSecretBonds = secretBonds.filter((b: any) => (b.unread_count ?? 0) > 0);
   const onlineFriends = friends.filter((f) => f.is_online);
   const rankedLimit = career.ranked_matches_limit ?? 20;
   const rankedLeft = Math.max(0, rankedLimit - career.ranked_matches_this_week);
@@ -314,8 +316,11 @@ export function DashboardPage({
             <div className="grid grid-cols-2 gap-3 w-full max-w-[460px]">
               <div className="brawl-mold-mini px-4 py-3 text-center">
                 <div className="text-[10px] text-[#7ae4e7] uppercase">BEST LEGEND</div>
-                <div className="text-base text-white uppercase brawl-shadow-sm truncate">{user.main_legend}</div>
+                <div className="text-base text-white uppercase brawl-shadow-sm truncate">
+                  {user.equipped_skin_name || user.main_legend}
+                </div>
                 <div className="text-[10px] text-[#9eb7cd]">
+                  {user.equipped_skin_name ? `${user.main_legend} • ` : ""}
                   {user.weapon1} / {user.weapon2}
                   {user.main_legend_xp ? (
                     <span className="text-[#ffd700] font-num"> • Nv.{user.main_legend_xp.level}</span>
@@ -476,6 +481,46 @@ export function DashboardPage({
           </div>
         </div>
       </div>
+
+      {/* Proactive Secret Chat Unread Notification Banner (Zattana / Unlocked Secret Protocol) */}
+      {unreadSecretBonds.length > 0 && (
+        <div className="flex flex-wrap gap-3">
+          {unreadSecretBonds.map((sb: any) => (
+            <button
+              key={sb.character_key}
+              type="button"
+              onClick={() => setChatCharKey(sb.character_key || "zattana")}
+              className="flex-1 min-w-[260px] rounded-xl border-2 border-[#c084fc]/80 bg-gradient-to-r from-[#28153b] via-[#1c1733] to-[#132036] px-4 py-3 flex items-center justify-between gap-3 text-left cursor-pointer hover:brightness-110 shadow-[0_0_20px_rgba(168,85,247,0.2)] transition"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="relative shrink-0">
+                  <LegendAvatar
+                    src={sb.legend_portrait}
+                    name={sb.name}
+                    size="sm"
+                    borderColor={sb.is_dating ? "#f43f5e" : "#c084fc"}
+                  />
+                  <span className="absolute -top-1 -right-1 rounded-full bg-gradient-to-r from-[#ec4899] to-[#a855f7] text-white text-[9px] font-num font-bold px-1.5 py-[1px] shadow">
+                    {sb.unread_count}
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#f3e8ff] flex items-center gap-1.5">
+                    <MessageCircle className="w-3.5 h-3.5 text-pink-400" />
+                    {sb.name} enviou {sb.unread_count > 1 ? `${sb.unread_count} novas mensagens` : "uma nova mensagem"}!
+                  </div>
+                  <div className="text-[11px] text-[#b9a7d6] truncate">
+                    Clique para abrir o Chat Privado ({sb.is_dating ? "Namorada 💖" : `Afinidade ${sb.affinity}/100`})
+                  </div>
+                </div>
+              </div>
+              <span className="rounded-lg bg-gradient-to-r from-[#9333ea] to-[#ec4899] px-3 py-1.5 text-[11px] font-bold text-white uppercase shrink-0">
+                Responder
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Mandatory Camp Invites Alert */}
       {pendingCampInvites.length > 0 && (
@@ -859,12 +904,17 @@ export function DashboardPage({
                       {f.is_zattana && (
                         <button
                           type="button"
-                          onClick={() => setZattanaChatOpen(true)}
-                          title="Abrir Chat Privado com Zattana (Gemini)"
+                          onClick={() => setChatCharKey(f.character_key || "zattana")}
+                          title={`Abrir Chat Privado com ${f.name} (Gemini)`}
                           className="rounded bg-gradient-to-r from-[#9333ea] to-[#ec4899] px-2 py-0.5 text-[10px] font-bold text-white inline-flex items-center gap-1 cursor-pointer hover:brightness-110"
                         >
                           {f.is_dating ? <Heart className="w-2.5 h-2.5 fill-white" /> : <MessageCircle className="w-2.5 h-2.5" />}
                           Chat
+                          {(f.unread_chat_count ?? 0) > 0 && (
+                            <span className="rounded-full bg-white text-[#9333ea] px-1 text-[9px] font-num font-extrabold">
+                              {f.unread_chat_count}
+                            </span>
+                          )}
                         </button>
                       )}
                     </div>
@@ -981,10 +1031,19 @@ export function DashboardPage({
           </div>
         </Panel>
       </div>
-      {zattanaChatOpen && (
+      {chatCharKey && (
         <ZattanaChatModal
           careerId={career.id}
-          onClose={() => setZattanaChatOpen(false)}
+          characterKey={chatCharKey}
+          initialName={
+            secretBonds.find((b: any) => b.character_key === chatCharKey)?.name ||
+            friends.find((f) => f.character_key === chatCharKey)?.name
+          }
+          initialPortrait={
+            secretBonds.find((b: any) => b.character_key === chatCharKey)?.legend_portrait ||
+            friends.find((f) => f.character_key === chatCharKey)?.legend_portrait
+          }
+          onClose={() => setChatCharKey(null)}
           onUpdated={onReload}
           onNotify={onNotify}
         />

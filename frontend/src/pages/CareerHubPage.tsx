@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { Briefcase, Building2, Check, FolderOpen, Globe, Plane, Settings, ShoppingBag, Trophy } from "lucide-react";
+import { Briefcase, Building2, Check, FolderOpen, Globe, Plane, Settings, ShoppingBag, Sparkles, Trophy } from "lucide-react";
 import { api } from "../api/client";
+import { SkinsStoreSection } from "../components/SkinsStoreSection";
 import { Panel } from "../components/UiKit";
 import type { MetaData } from "../types";
 
@@ -22,6 +23,7 @@ export function CareerHubPage({
   onNotify: (msg: string, kind?: "ok" | "err") => void;
 }) {
   const [hub, setHub] = useState<any>(null);
+  const [hubTab, setHubTab] = useState<"career" | "skins">("skins");
   const [replaysDir, setReplaysDir] = useState("");
   const [mainLeg, setMainLeg] = useState(userMainLegend);
   const [secLeg, setSecLeg] = useState(userSecondaryLegend);
@@ -114,18 +116,55 @@ export function CareerHubPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl text-[#ffd700] uppercase brawl-shadow-sm flex items-center gap-2">
-            <Briefcase className="w-6 h-6" /> Carreira, Contratos &amp; Upgrades
+            <Briefcase className="w-6 h-6" /> Loja, Crossovers &amp; Carreira
           </h1>
           <p className="text-xs text-[#9cb5cc]">
-            Setup competitivo, staff particular, organizações, patrocínios, troféus e configurações.
+            Crossovers oficiais, Skins Finais de Passe, Skins Míticas (Nv. 50), upgrades competitivos, contratos e configurações.
           </p>
         </div>
-        <div className="rounded-lg bg-[#2e250e] border-2 border-[#e0a518] px-4 py-2 font-num text-sm text-[#ffd700]">
-          Saldo: USD {career.cash.toLocaleString("en-US", { maximumFractionDigits: 0 })}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-xl bg-[#0e1b29] border-2 border-[#2a4561] p-1 gap-1">
+            <button
+              type="button"
+              onClick={() => setHubTab("skins")}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold uppercase inline-flex items-center gap-1.5 cursor-pointer transition ${
+                hubTab === "skins"
+                  ? "bg-gradient-to-r from-[#2563eb] to-[#7c3aed] text-white shadow"
+                  : "text-[#9cb5cc] hover:text-white"
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" /> Crossovers &amp; Skins (Nv.50)
+            </button>
+            <button
+              type="button"
+              onClick={() => setHubTab("career")}
+              className={`rounded-lg px-3 py-1.5 text-xs font-bold uppercase inline-flex items-center gap-1.5 cursor-pointer transition ${
+                hubTab === "career"
+                  ? "bg-gradient-to-r from-[#d97706] to-[#f59e0b] text-[#09121c] shadow"
+                  : "text-[#9cb5cc] hover:text-white"
+              }`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" /> Upgrades &amp; Carreira
+            </button>
+          </div>
+          <div className="rounded-lg bg-[#2e250e] border-2 border-[#e0a518] px-4 py-2 font-num text-sm text-[#ffd700]">
+            Saldo: USD {career.cash.toLocaleString("en-US", { maximumFractionDigits: 0 })}
+          </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {hubTab === "skins" ? (
+        <SkinsStoreSection
+          careerId={careerId}
+          onReloadDashboard={async () => {
+            await load();
+            await onReloadDashboard();
+          }}
+          onNotify={onNotify}
+        />
+      ) : (
+        <>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Panel title="Contrato com Organização" subtitle="Novas propostas chegam no Inbox conforme você sobe no ranking">
           {active_contract ? (
             <div className="space-y-3">
@@ -196,7 +235,7 @@ export function CareerHubPage({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <Panel
           title="Viagem & Bootcamp Internacional (Solo)"
-          subtitle="Viaje para outro servidor para disputar Open Cups & Seasonals de outras regiões (+20% Treino)!"
+          subtitle="Viaje para outro servidor para disputar Campeonatos & Seasonals de outras regiões (+20% Treino)!"
           className="lg:col-span-8"
         >
           {inBootcamp ? (
@@ -208,7 +247,7 @@ export function CareerHubPage({
                     Bootcamp Ativo: Servidor {user_bootcamp.region} ({user_bootcamp.weeks_remaining} semanas restantes)
                   </div>
                   <div className="text-xs text-[#d0e5f7] mt-0.5">
-                    Os próximos Open Cups e Seasonals serão disputados em <strong>{user_bootcamp.region}</strong> com +20% de bônus nos treinos!
+                    Os próximos Campeonatos e Seasonals serão disputados em <strong>{user_bootcamp.region}</strong> com +20% de bônus nos treinos!
                   </div>
                 </div>
               </div>
@@ -437,6 +476,8 @@ export function CareerHubPage({
             </table>
           </div>
         </Panel>
+      )}
+        </>
       )}
     </div>
   );

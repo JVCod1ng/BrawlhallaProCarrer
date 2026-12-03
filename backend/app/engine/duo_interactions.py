@@ -20,6 +20,7 @@ from typing import Optional
 
 from app.data.brawlchemist import get_top_brawlchemist_legends_for_2v2
 from app.data.legends import legend_portrait_url, normalize_legend
+from app.data.skins import resolve_player_portrait
 from app.engine.meta_2v2 import (
     award_player_stat_xp,
     evaluate_comp_synergy,
@@ -67,6 +68,7 @@ def _build_interaction_dict(row: sqlite3.Row, partner_row: Optional[sqlite3.Row]
     itype = row["interaction_type"]
     p_name = partner_row["name"] if partner_row else payload.get("partner_name", "Parceiro")
     p_leg = partner_row["main_legend"] if partner_row else "Bödvar"
+    p_skin = partner_row["equipped_skin_id"] if (partner_row and "equipped_skin_id" in partner_row.keys()) else None
     p_ovr = int(partner_row["overall"]) if partner_row else 75
 
     choices: list[dict] = []
@@ -117,7 +119,7 @@ def _build_interaction_dict(row: sqlite3.Row, partner_row: Optional[sqlite3.Row]
         "partner_id": row["partner_id"],
         "partner_name": p_name,
         "partner_overall": p_ovr,
-        "partner_portrait": legend_portrait_url(p_leg),
+        "partner_portrait": resolve_player_portrait(p_leg, p_skin),
         "interaction_type": itype,
         "mood": row["mood"],
         "title": row["title"],

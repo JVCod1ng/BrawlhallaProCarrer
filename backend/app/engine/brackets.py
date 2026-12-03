@@ -550,6 +550,15 @@ def record_game_and_advance(
                     duo_missions_completed = advance_duo_mission_progress(
                         conn, s["career_id"], ud["id"], games_added=games_n
                     )
+                    # Gradual Hidden Duo Potential growth for Zattana / secret protocol partner!
+                    part_id = ub if ua == user_id else ua
+                    if part_id:
+                        from app.engine.relationships import get_character_key_for_player, progress_secret_duo_growth
+                        ck = get_character_key_for_player(conn, s["career_id"], part_id)
+                        if ck:
+                            progress_secret_duo_growth(
+                                conn, s["career_id"], character_key=ck, trigger="match", games_played=games_n
+                            )
                     # Track Ranked 2v2 games if user's duo is currently in an ORG Duo Trial!
                     if is_ranked:
                         tr_row = conn.execute(
@@ -944,6 +953,39 @@ def _finalize_tournament(
     # Award Official Brawlhalla Circuit Titles (Seasonals, Midseason LAN, BCX ONLY!)
     from app.engine.profiles import award_official_titles_for_tournament
     award_official_titles_for_tournament(conn, t_row, entries, entry_map, ev_dt, now)
+
+    # Proactive post-tournament message from Zattana / unlocked secret character!
+    user_camp_pl = None
+    uid_chk = int(career["user_player_id"])
+    for er in entries:
+        pl_val = er["final_placement"]
+        if not pl_val:
+            continue
+        if er["player_id"] == uid_chk:
+            user_camp_pl = int(pl_val)
+            break
+        if er["duo_id"]:
+            d_chk = conn.execute("SELECT player1_id, player2_id FROM duos WHERE id = ?", (er["duo_id"],)).fetchone()
+            if d_chk and uid_chk in (d_chk["player1_id"], d_chk["player2_id"]):
+                user_camp_pl = int(pl_val)
+                break
+        if "trio_id" in er.keys() and er["trio_id"]:
+            t_chk = conn.execute("SELECT player1_id, player2_id, player3_id FROM trios WHERE id = ?", (er["trio_id"],)).fetchone()
+            if t_chk and uid_chk in (t_chk["player1_id"], t_chk["player2_id"], t_chk["player3_id"]):
+                user_camp_pl = int(pl_val)
+                break
+    if user_camp_pl is not None:
+        from app.engine.relationships import maybe_trigger_proactive_messages
+        maybe_trigger_proactive_messages(
+            conn,
+            t_row["career_id"],
+            ev_dt,
+            event_context={
+                "type": "tournament",
+                "tournament_name": t_row["name"],
+                "placement": user_camp_pl,
+            },
+        )
 
     conn.execute(
         """

@@ -12,6 +12,7 @@ import sqlite3
 from typing import Optional
 
 from app.data.legends import legend_portrait_url
+from app.data.skins import resolve_player_portrait, skin_metadata_for_legend
 from app.engine.meta_2v2 import build_player_prestige_fields, list_player_legend_xp
 from app.engine.ranks import (
     format_tagged_name,
@@ -520,7 +521,7 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
         (career_id, target_player_id, 2 if (same_org or has_duo or is_zattana) else 1, iso_date, iso_date),
     )
     if is_zattana:
-        on_zattana_befriended(conn, career_id)
+        on_zattana_befriended(conn, career_id, player_id=target_player_id)
     return {
         "accepted": True,
         "player_id": target_player_id,
@@ -570,6 +571,7 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
     rows = conn.execute(
         """
         SELECT f.*, p.name, p.region, p.overall, p.elo_1v1, p.wins_1v1, p.main_legend,
+               p.equipped_skin_id,
                p.main_legend_level, p.secondary_legend, p.secondary_legend_level, p.account_level,
                p.bcx_titles_1v1, p.bcx_titles_2v2, p.midseason_titles_1v1, p.midseason_titles_2v2,
                p.equipped_title, p.organization_id,
@@ -583,12 +585,20 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
         (career_id,),
     ).fetchall()
 
-    from app.engine.relationships import ZATTANA_KEY
-    z_rel_row = conn.execute(
-        "SELECT player_id, relationship_stage, affinity, secret_potential_unlocked, is_dating FROM character_relationships WHERE career_id = ? AND character_key = ? LIMIT 1",
-        (career_id, ZATTANA_KEY),
-    ).fetchone()
-    z_pid = int(z_rel_row["player_id"]) if z_rel_row else -1
+    secret_rels = {
+        int(sr["player_id"]): sr
+        for sr in conn.execute(
+            """
+            SELECT cr.id, cr.player_id, cr.character_key, cr.relationship_stage, cr.affinity,
+                   cr.secret_potential_unlocked, cr.is_dating,
+                   (SELECT COUNT(*) FROM character_chat_messages m
+                    WHERE m.relationship_id = cr.id AND m.sender = 'npc' AND m.is_read = 0) AS unread_count
+            FROM character_relationships cr
+            WHERE cr.career_id = ?
+            """,
+            (career_id,),
+        ).fetchall()
+    }
 
     out = []
     for r in rows:
@@ -602,7 +612,8 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
             (career_id, uid, r["player_id"], r["player_id"], uid),
         ).fetchone()
         prestige = build_player_prestige_fields(conn, r, active_legend=r["main_legend"])
-        is_z = int(r["player_id"]) == z_pid
+        srel = secret_rels.get(int(r["player_id"]))
+        is_z = srel is not None
         out.append(
             {
                 "id": r["id"],
@@ -615,7 +626,7 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
                 "overall": r["overall"],
                 "elo_1v1": r["elo_1v1"],
                 "main_legend": r["main_legend"],
-                "legend_portrait": legend_portrait_url(r["main_legend"]),
+                "legend_portrait": resolve_player_portrait(r["main_legend"], r["equipped_skin_id"]),
                 "equipped_title": r["equipped_title"],
                 "friendship_level": int(r["friendship_level"] or 1),
                 "games_played_together": int(r["games_played_together"] or 0),
@@ -625,9 +636,11 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
                 "wants_2v2_today": bool(r["wants_2v2_today"]),
                 "added_date": r["added_date"],
                 "is_zattana": is_z,
-                "is_dating": bool(z_rel_row["is_dating"]) if (is_z and z_rel_row) else False,
-                "relationship_stage": z_rel_row["relationship_stage"] if (is_z and z_rel_row) else None,
-                "secret_potential_unlocked": bool(z_rel_row["secret_potential_unlocked"]) if (is_z and z_rel_row) else False,
+                "character_key": srel["character_key"] if srel else None,
+                "unread_chat_count": int(srel["unread_count"] or 0) if srel else 0,
+                "is_dating": bool(srel["is_dating"]) if srel else False,
+                "relationship_stage": srel["relationship_stage"] if srel else None,
+                "secret_potential_unlocked": bool(srel["secret_potential_unlocked"]) if srel else False,
                 **prestige,
                 "duo_with_user": (
                     {
@@ -707,9 +720,9 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
     duo_rows = conn.execute(
         """
         SELECT d.*,
-               p1.name AS p1_name, p1.main_legend AS p1_leg, p1.overall AS p1_ovr, p1.organization_id AS p1_org,
+               p1.name AS p1_name, p1.main_legend AS p1_leg, p1.equipped_skin_id AS p1_skin, p1.overall AS p1_ovr, p1.organization_id AS p1_org,
                o1.name AS p1_org_name, o1.tag AS p1_org_tag,
-               p2.name AS p2_name, p2.main_legend AS p2_leg, p2.overall AS p2_ovr, p2.organization_id AS p2_org,
+               p2.name AS p2_name, p2.main_legend AS p2_leg, p2.equipped_skin_id AS p2_skin, p2.overall AS p2_ovr, p2.organization_id AS p2_org,
                o2.name AS p2_org_name, o2.tag AS p2_org_tag
         FROM duos d
         JOIN players p1 ON p1.id = d.player1_id
@@ -728,6 +741,7 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
         partner_id = d["player2_id"] if is_p1 else d["player1_id"]
         partner_name = d["p2_name"] if is_p1 else d["p1_name"]
         partner_leg = (d["p2_legend_2v2"] or d["p2_leg"]) if is_p1 else (d["p1_legend_2v2"] or d["p1_leg"])
+        partner_skin = d["p2_skin"] if is_p1 else d["p1_skin"]
         partner_ovr = d["p2_ovr"] if is_p1 else d["p1_ovr"]
         partner_tagged = (
             format_tagged_name(d["p2_name"], d["p2_org_name"], d["p2_org_tag"])
@@ -745,7 +759,7 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
                 "partner_name": partner_name,
                 "partner_tagged_name": partner_tagged,
                 "partner_legend": partner_leg,
-                "partner_portrait": legend_portrait_url(partner_leg),
+                "partner_portrait": resolve_player_portrait(partner_leg, partner_skin),
                 "partner_overall": partner_ovr,
                 "region": d["region"],
                 "elo_2v2": d["elo_2v2"],
@@ -859,7 +873,7 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
             {
                 "legend_name": p["main_legend"],
                 "level": int(p["main_legend_level"] or 20),
-                "portrait_url": legend_portrait_url(p["main_legend"]),
+                "portrait_url": resolve_player_portrait(p["main_legend"], p["equipped_skin_id"]),
                 "is_gold": int(p["main_legend_level"] or 0) >= 100,
             }
         ]
@@ -977,6 +991,7 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
 
     # IMPORTANT: Notice we intentionally omit `elo_2v2_individual` here —
     # Individual 2v2 ELO is shown ONLY in the Post-Match Summary per user specification!
+    skin_meta = skin_metadata_for_legend(p["main_legend"], p["equipped_skin_id"])
     player_card = {
         "id": p["id"],
         "name": p["name"],
@@ -991,9 +1006,13 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
         "org_tag": p["org_tag"],
         "org_color": p["org_color"],
         "equipped_title": p["equipped_title"],
+        "equipped_skin_id": skin_meta["equipped_skin_id"],
+        "equipped_skin_name": skin_meta["equipped_skin_name"],
+        "equipped_skin_category": skin_meta["equipped_skin_category"],
+        "equipped_skin_origin": skin_meta["equipped_skin_origin"],
         "main_legend": p["main_legend"],
         "secondary_legend": p["secondary_legend"],
-        "legend_portrait": legend_portrait_url(p["main_legend"]),
+        "legend_portrait": skin_meta["portrait"],
         "secondary_portrait": legend_portrait_url(p["secondary_legend"]),
         "weapon1": p["weapon1"],
         "weapon2": p["weapon2"],
@@ -1030,56 +1049,55 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
         **prestige,
     }
 
-    # Secret character Zattana relationship metadata (only surfaced subtly on Zattana's profile or user's profile if dating!)
+    # Secret character relationship metadata (Zattana OR unlocked 4nto — ZERO spoiler on 4nto until 7x clicked!)
     from app.engine.relationships import (
-        ZATTANA_KEY,
-        get_zattana_relationship_summary,
-        is_player_zattana,
-        sync_zattana_secret_potential,
+        get_character_key_for_player,
+        get_character_relationship_summary,
     )
     secret_relationship = None
     partner_romance = None
-    if is_player_zattana(conn, career_id, p["id"]):
-        sync_zattana_secret_potential(conn, career_id)
-        # Re-read fresh OVR/POT in case sync updated them
-        fresh_z = conn.execute("SELECT overall, potential, neutral, punish, edgeguard, mental, teamplay FROM players WHERE id = ?", (p["id"],)).fetchone()
-        if fresh_z:
-            player_card["overall"] = fresh_z["overall"]
-            player_card["potential"] = fresh_z["potential"]
-            for k in ("neutral", "punish", "edgeguard", "mental", "teamplay"):
-                player_card[k] = fresh_z[k]
-        z_sum = get_zattana_relationship_summary(conn, career_id)
-        if z_sum:
+    char_key = get_character_key_for_player(conn, career_id, p["id"])
+    if char_key:
+        c_sum = get_character_relationship_summary(conn, career_id, char_key, mark_read=False)
+        if c_sum:
             secret_relationship = {
-                "character_key": ZATTANA_KEY,
-                "relationship_stage": z_sum["relationship_stage"],
-                "stage_label": z_sum["stage_label"],
-                "affinity": z_sum["affinity"],
-                "secret_potential_unlocked": z_sum["secret_potential_unlocked"],
-                "is_dating": z_sum["is_dating"],
-                "dating_since_date": z_sum["dating_since_date"],
-                "in_user_org": z_sum["in_user_org"],
-                "org_energy_bonus": z_sum["org_energy_bonus"],
-                "can_confess": z_sum["can_confess"],
+                "character_key": char_key,
+                "relationship_stage": c_sum["relationship_stage"],
+                "stage_label": c_sum["stage_label"],
+                "affinity": c_sum["affinity"],
+                "secret_potential_unlocked": c_sum["secret_potential_unlocked"],
+                "target_overall": c_sum["target_overall"],
+                "target_potential": c_sum["target_potential"],
+                "is_dating": c_sum["is_dating"],
+                "dating_since_date": c_sum["dating_since_date"],
+                "days_met": c_sum["days_met"],
+                "confess_min_affinity": c_sum["confess_min_affinity"],
+                "confess_min_days": c_sum["confess_min_days"],
+                "in_user_org": c_sum["in_user_org"],
+                "org_energy_bonus": c_sum["org_energy_bonus"],
+                "can_confess": c_sum["can_confess"],
                 "can_chat": True,
-                "gemini_configured": z_sum["gemini"]["configured"],
+                "unread_count": c_sum["unread_count"],
+                "gemini_configured": c_sum["gemini"]["configured"],
             }
     elif p["is_user"]:
         z_row = conn.execute(
             """
-            SELECT cr.player_id, cr.is_dating, cr.dating_since_date, cr.affinity, p.name, p.main_legend
+            SELECT cr.character_key, cr.player_id, cr.is_dating, cr.dating_since_date, cr.affinity,
+                   p.name, p.main_legend, p.equipped_skin_id
             FROM character_relationships cr
             JOIN players p ON p.id = cr.player_id
-            WHERE cr.career_id = ? AND cr.character_key = ? AND cr.is_dating = 1
-            LIMIT 1
+            WHERE cr.career_id = ? AND cr.is_dating = 1
+            ORDER BY cr.id DESC LIMIT 1
             """,
-            (career_id, ZATTANA_KEY),
+            (career_id,),
         ).fetchone()
         if z_row:
             partner_romance = {
+                "character_key": z_row["character_key"],
                 "player_id": z_row["player_id"],
                 "name": z_row["name"],
-                "legend_portrait": legend_portrait_url(z_row["main_legend"]),
+                "legend_portrait": resolve_player_portrait(z_row["main_legend"], z_row["equipped_skin_id"]),
                 "dating_since_date": z_row["dating_since_date"],
                 "affinity": z_row["affinity"],
             }
@@ -1168,6 +1186,7 @@ def apply_user_hacktools(conn: sqlite3.Connection, career_id: int, updates: dict
         p_fields["main_legend_level"] = lv
         leg = normalize_legend(user["main_legend"])
         req_xp = xp_required_for_level(lv)
+        p_fields["main_legend_xp"] = req_xp
         xp_row = conn.execute(
             "SELECT id FROM player_legend_xp WHERE player_id = ? AND legend_name = ?",
             (uid, leg),

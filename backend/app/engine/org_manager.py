@@ -10,6 +10,7 @@ import sqlite3
 from typing import Optional
 
 from app.data.legends import get_legend_info, legend_portrait_url, normalize_legend
+from app.data.skins import resolve_player_portrait
 from app.engine.calendar import get_next_upcoming_events, parse_iso_date
 from app.engine.elo import recalculate_player_overall
 from app.engine.ranks import format_tagged_name
@@ -1452,7 +1453,7 @@ def get_user_org_dashboard(
     for r in roster_rows:
         pid = int(r["id"])
         d = dict(r)
-        d["legend_portrait"] = legend_portrait_url(r["main_legend"])
+        d["legend_portrait"] = resolve_player_portrait(r["main_legend"], r["equipped_skin_id"])
         d["tagged_name"] = format_tagged_name(r["name"], org["name"], org["tag"])
         d.update(build_player_prestige_fields(conn, r))
 
@@ -1639,7 +1640,7 @@ def get_user_org_dashboard(
         buyout = round(terms["weekly_salary"] * 3.0, 0) if r["organization_id"] else 0.0
         locked = bool(r["is_retired_legend"] or r["org_is_originals"])
         d = dict(r)
-        d["legend_portrait"] = legend_portrait_url(r["main_legend"])
+        d["legend_portrait"] = resolve_player_portrait(r["main_legend"], r["equipped_skin_id"])
         d["tagged_name"] = format_tagged_name(r["name"], r["org_name"])
         d["weekly_salary"] = terms["weekly_salary"]
         d["signing_bonus"] = terms["signing_bonus"]

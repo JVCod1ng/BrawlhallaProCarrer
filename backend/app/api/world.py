@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.data.brawlchemist import get_top_brawlchemist_legends_for_2v2, load_brawlchemist_cache
 from app.data.legends import LEGENDS, legend_portrait_url, normalize_legend
+from app.data.skins import resolve_player_portrait, skin_metadata_for_legend
 from app.db.database import get_conn
 from app.engine.career import evaluate_duo_invite, purchase_upgrade, respond_inbox_message
 from app.engine.difficulty import chemistry_to_bot_modifier, overall_to_bot_difficulty
@@ -54,11 +55,13 @@ from app.engine.ranks import (
     unranked_rank_info_dict,
 )
 from app.engine.relationships import (
-    get_zattana_relationship_summary,
-    perform_zattana_interaction,
-    send_zattana_chat_message,
+    get_character_relationship_summary,
+    perform_character_interaction,
+    send_character_chat_message,
+    unlock_secret_protocol_for_player,
 )
 from app.engine.season import create_ranked_series
+from app.engine.skins import buy_skin, equip_skin, list_skins_store
 
 router = APIRouter(prefix="/api/careers/{career_id}", tags=["world"])
 
@@ -216,7 +219,10 @@ def get_rankings(
             d.pop("elo_2v2_individual", None)
             d.pop("peak_elo_2v2_individual", None)
             d["rank"] = idx
-            d["legend_portrait"] = legend_portrait_url(r["main_legend"])
+            sm = skin_metadata_for_legend(r["main_legend"], r["equipped_skin_id"])
+            d["legend_portrait"] = sm["portrait"]
+            d["equipped_skin_name"] = sm["equipped_skin_name"]
+            d["equipped_skin_category"] = sm["equipped_skin_category"]
             d["tagged_name"] = format_tagged_name(r["name"], r["org_name"], r["org_tag"])
             d["pr_score_1v1"] = round(float(r["pr_score_1v1"] or 0.0), 1)
             d["pr_score_2v2"] = round(float(r["pr_score_2v2"] or 0.0), 1)
@@ -285,6 +291,7 @@ def get_rankings(
             f"""
             SELECT d.*,
                    p1.name AS p1_name, p1.overall AS p1_ovr, p1.main_legend AS p1_legend,
+                   p1.equipped_skin_id AS p1_skin,
                    p1.secondary_legend AS p1_sec_legend, p1.region AS p1_region, p1.is_user AS p1_is_user,
                    p1.organization_id AS p1_org_id, p1.account_level AS p1_acc_lv,
                    p1.main_legend_level AS p1_leg_lv, p1.secondary_legend_level AS p1_sec_lv,
@@ -292,6 +299,7 @@ def get_rankings(
                    p1.midseason_titles_1v1 AS p1_ms1, p1.midseason_titles_2v2 AS p1_ms2,
                    o1.name AS p1_org_name, o1.tag AS p1_org_tag,
                    p2.name AS p2_name, p2.overall AS p2_ovr, p2.main_legend AS p2_legend,
+                   p2.equipped_skin_id AS p2_skin,
                    p2.secondary_legend AS p2_sec_legend, p2.region AS p2_region, p2.is_user AS p2_is_user,
                    p2.organization_id AS p2_org_id, p2.account_level AS p2_acc_lv,
                    p2.main_legend_level AS p2_leg_lv, p2.secondary_legend_level AS p2_sec_lv,
@@ -321,8 +329,8 @@ def get_rankings(
             p2_leg_eff = r["p2_legend_2v2"] or r["p2_legend"]
             d["p1_legend"] = p1_leg_eff
             d["p2_legend"] = p2_leg_eff
-            d["p1_portrait"] = legend_portrait_url(p1_leg_eff)
-            d["p2_portrait"] = legend_portrait_url(p2_leg_eff)
+            d["p1_portrait"] = resolve_player_portrait(p1_leg_eff, r["p1_skin"])
+            d["p2_portrait"] = resolve_player_portrait(p2_leg_eff, r["p2_skin"])
             d["p1_tagged_name"] = format_tagged_name(r["p1_name"], r["p1_org_name"], r["p1_org_tag"])
             d["p2_tagged_name"] = format_tagged_name(r["p2_name"], r["p2_org_name"], r["p2_org_tag"])
             p1_prestige = build_player_prestige_fields(
@@ -753,7 +761,7 @@ def get_duo_hub(
             same_org_duo = bool(user["organization_id"] and user["organization_id"] == partner["organization_id"])
             chem_mod = chemistry_to_bot_modifier(active["chemistry"], same_org=same_org_duo)
             p_dict = dict(partner)
-            p_dict["legend_portrait"] = legend_portrait_url(partner["main_legend"])
+            p_dict["legend_portrait"] = resolve_player_portrait(partner["main_legend"], partner["equipped_skin_id"])
             p_dict["tagged_name"] = format_tagged_name(partner["name"], partner["org_name"], partner["org_tag"])
             p_dict.update(build_player_prestige_fields(conn, partner))
             duo_is_val = is_duo_live_valhallan(
@@ -855,7 +863,7 @@ def get_duo_hub(
             d["likely_accepts"] = score >= 42
             d["interest_score"] = max(5, min(100, round(score)))
             d["bot_difficulty"] = asdict(overall_to_bot_difficulty(r["overall"]))
-            d["legend_portrait"] = legend_portrait_url(r["main_legend"])
+            d["legend_portrait"] = resolve_player_portrait(r["main_legend"], r["equipped_skin_id"])
             d["tagged_name"] = format_tagged_name(r["name"], r["org_name"], r["org_tag"])
             d.update(build_player_prestige_fields(conn, r))
             candidates.append(d)
@@ -877,7 +885,7 @@ def get_duo_hub(
         ).fetchall():
             pt = conn.execute(
                 """
-                SELECT p.id, p.name, p.overall, p.main_legend, p.region, p.organization_id,
+                SELECT p.id, p.name, p.overall, p.main_legend, p.equipped_skin_id, p.region, p.organization_id,
                        o.name AS org_name, o.tag AS org_tag, o.color_hex AS org_color
                 FROM players p
                 LEFT JOIN organizations o ON o.id = p.organization_id
@@ -888,7 +896,7 @@ def get_duo_hub(
             if not pt:
                 continue
             md10_d = bool(ud_r["md10_completed"])
-            pt_portrait = legend_portrait_url(pt["main_legend"])
+            pt_portrait = resolve_player_portrait(pt["main_legend"], pt["equipped_skin_id"])
             pt_tagged = format_tagged_name(pt["name"], pt["org_name"], pt["org_tag"])
             all_user_duos.append(
                 {
@@ -1206,29 +1214,80 @@ class ZattanaActionRequest(BaseModel):
     action: str  # coffee_date | private_sparring | watch_vods | send_gift | confess
 
 
-@router.get("/relationships/zattana")
-def get_zattana_relationship_endpoint(career_id: int) -> dict:
-    with get_conn() as conn:
-        data = get_zattana_relationship_summary(conn, career_id)
-        if not data:
-            raise HTTPException(status_code=404, detail="Carreira não encontrada")
-        return data
+class UnlockSecretProtocolRequest(BaseModel):
+    player_id: int
 
 
-@router.post("/relationships/zattana/chat")
-def send_zattana_chat_endpoint(career_id: int, req: ZattanaChatRequest) -> dict:
+class BuySkinRequest(BaseModel):
+    skin_id: str
+
+
+class EquipSkinRequest(BaseModel):
+    legend_name: str
+    skin_id: Optional[str] = None
+
+
+@router.get("/skins")
+def get_skins_store_endpoint(
+    career_id: int,
+    category: Optional[str] = Query(default=None),
+    legend: Optional[str] = Query(default=None),
+    only_unlocked: bool = Query(default=False),
+) -> dict:
     with get_conn() as conn:
         try:
-            return send_zattana_chat_message(conn, career_id, req.message)
+            return list_skins_store(conn, career_id, category=category, legend=legend, only_unlocked=only_unlocked)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/skins/buy")
+def buy_skin_endpoint(career_id: int, req: BuySkinRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return buy_skin(conn, career_id, req.skin_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
 
-@router.post("/relationships/zattana/action")
-def perform_zattana_action_endpoint(career_id: int, req: ZattanaActionRequest) -> dict:
+@router.post("/skins/equip")
+def equip_skin_endpoint(career_id: int, req: EquipSkinRequest) -> dict:
     with get_conn() as conn:
         try:
-            return perform_zattana_interaction(conn, career_id, req.action)
+            return equip_skin(conn, career_id, req.legend_name, req.skin_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/relationships/unlock-secret-protocol")
+def unlock_secret_protocol_endpoint(career_id: int, req: UnlockSecretProtocolRequest) -> dict:
+    with get_conn() as conn:
+        return unlock_secret_protocol_for_player(conn, career_id, req.player_id)
+
+
+@router.get("/relationships/{character_key}")
+def get_character_relationship_endpoint(career_id: int, character_key: str) -> dict:
+    with get_conn() as conn:
+        data = get_character_relationship_summary(conn, career_id, character_key=character_key, mark_read=True)
+        if not data:
+            raise HTTPException(status_code=404, detail="Relacionamento não encontrado")
+        return data
+
+
+@router.post("/relationships/{character_key}/chat")
+def send_character_chat_endpoint(career_id: int, character_key: str, req: ZattanaChatRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return send_character_chat_message(conn, career_id, req.message, character_key=character_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/relationships/{character_key}/action")
+def perform_character_action_endpoint(career_id: int, character_key: str, req: ZattanaActionRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return perform_character_interaction(conn, career_id, req.action, character_key=character_key)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 

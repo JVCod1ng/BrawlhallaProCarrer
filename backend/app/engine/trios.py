@@ -12,6 +12,7 @@ import sqlite3
 from typing import Optional
 
 from app.data.legends import get_legend_info, legend_portrait_url, normalize_legend
+from app.data.skins import resolve_player_portrait
 from app.engine.difficulty import chemistry_to_bot_modifier, overall_to_bot_difficulty
 from app.engine.meta_2v2 import (
     award_legend_xp,
@@ -272,7 +273,7 @@ def _enrich_trio_row(conn: sqlite3.Connection, career_id: int, uid: int, t_row: 
         pd.pop("elo_2v2_individual", None)
         pd.pop("peak_elo_2v2_individual", None)
         pd["legend_3v3"] = p_leg
-        pd["legend_portrait"] = legend_portrait_url(p_leg)
+        pd["legend_portrait"] = resolve_player_portrait(p_leg, pr["equipped_skin_id"])
         pd["tagged_name"] = format_tagged_name(pr["name"], pr["org_name"], pr["org_tag"])
         pd["same_org"] = p_same_org
         pd["bot_difficulty"] = asdict(overall_to_bot_difficulty(pr["overall"], chemistry_to_bot_modifier(t_row["chemistry"], same_org=p_same_org)))
@@ -398,7 +399,7 @@ def get_trio_hub_data(
         d["in_active_trio"] = r["id"] in current_partner_ids
         d["likely_accepts"] = score >= 42
         d["interest_score"] = max(5, min(100, round(score)))
-        d["legend_portrait"] = legend_portrait_url(r["main_legend"])
+        d["legend_portrait"] = resolve_player_portrait(r["main_legend"], r["equipped_skin_id"])
         d["tagged_name"] = format_tagged_name(r["name"], r["org_name"], r["org_tag"])
         d.update(build_player_prestige_fields(conn, r))
         candidates.append(d)
