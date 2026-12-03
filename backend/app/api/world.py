@@ -9,10 +9,11 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.data.brawlchemist import get_top_brawlchemist_legends_for_2v2, load_brawlchemist_cache
-from app.data.legends import legend_portrait_url
+from app.data.legends import LEGENDS, legend_portrait_url, normalize_legend
 from app.db.database import get_conn
 from app.engine.career import evaluate_duo_invite, purchase_upgrade, respond_inbox_message
 from app.engine.difficulty import chemistry_to_bot_modifier, overall_to_bot_difficulty
+from app.engine.duo_interactions import list_duo_interactions, respond_duo_interaction
 from app.engine.meta_2v2 import (
     apply_brawlchemist_meta_patch,
     build_player_prestige_fields,
@@ -21,10 +22,18 @@ from app.engine.meta_2v2 import (
     get_legend_proficiency,
     get_or_init_comp_mastery,
     get_weapon_meta_tierlist,
+    legend_level_from_xp,
     request_partner_2v2_legend,
     resolve_duo_2v2_legends,
     set_user_2v2_legend,
     train_duo_comp_session,
+)
+from app.engine.trios import (
+    form_user_trio,
+    get_trio_hub_data,
+    get_trios_rankings,
+    set_trio_legend,
+    train_trio_comp_session,
 )
 from app.engine.org_manager import ALL_REGIONS, compute_bootcamp_cost, get_user_org_row
 from app.engine.profiles import (
@@ -87,6 +96,21 @@ class HackToolsRequest(BaseModel):
 
 class FriendActionRequest(BaseModel):
     target_player_id: int
+
+
+class TrioFormRequest(BaseModel):
+    partner1_id: int
+    partner2_id: int
+    role: str = "camp"  # "camp" | "ranked"
+
+
+class TrioLegendRequest(BaseModel):
+    slot: str = "user"  # "user" | "partner1" | "partner2"
+    legend_name: str
+
+
+class DuoInteractionRespondRequest(BaseModel):
+    choice: str
 
 
 @router.get("/rankings")
@@ -334,7 +358,7 @@ def get_rankings(
             )
             duos.append(d)
 
-        # User's own active duo status (so 2v2 Rankings shows MD10 calibration banner if unranked!)
+        # User's own active Camp Duo status (strictly prioritizes is_camp_duo DESC so switching duos NEVER shows old duo W-L!)
         u_duo = conn.execute(
             """
             SELECT d.*,
@@ -344,6 +368,7 @@ def get_rankings(
             JOIN players p1 ON p1.id = d.player1_id
             JOIN players p2 ON p2.id = d.player2_id
             WHERE d.career_id = ? AND d.is_active = 1 AND (d.player1_id = ? OR d.player2_id = ?)
+            ORDER BY d.is_camp_duo DESC, d.id DESC
             LIMIT 1
             """,
             (career_id, user_id, user_id),
@@ -391,6 +416,287 @@ def get_rankings(
         "duos_2v2": duos,
         "user_duo_status": user_duo_status,
     }
+
+
+@router.get("/rankings/orgs")
+def get_orgs_pr_ranking(
+    career_id: int,
+    region: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+) -> dict:
+    """Guild / ORG Ranking strictly ordered by members' combined Power Ranking (PR Score)!"""
+    with get_conn() as conn:
+        clauses = ["o.career_id = ?"]
+        params: list = [career_id]
+        if region and region != "ALL":
+            clauses.append("(o.region = ? OR o.region = 'GLOBAL')")
+            params.append(region)
+        if search and search.strip():
+            like = f"%{search.strip().lower()}%"
+            clauses.append("(LOWER(o.name) LIKE ? OR LOWER(o.tag) LIKE ?)")
+            params.extend([like, like])
+
+        rows = conn.execute(
+            f"""
+            SELECT o.id, o.name, o.tag, o.tier, o.region, o.prestige, o.color_hex,
+                   o.is_user_owned, o.is_originals,
+                   COUNT(p.id) AS roster_size,
+                   ROUND(COALESCE(SUM(p.pr_score_1v1), 0.0), 1) AS total_pr,
+                   ROUND(COALESCE(AVG(p.pr_score_1v1), 0.0), 1) AS avg_pr,
+                   ROUND(COALESCE(AVG(p.overall), 0.0), 1) AS avg_ovr,
+                   ROUND(COALESCE(SUM(p.earnings), 0.0), 2) AS total_earnings,
+                   COALESCE(SUM(p.titles_1v1 + p.titles_2v2 + COALESCE(p.titles_3v3, 0)), 0) AS total_titles,
+                   MAX(COALESCE(p.elo_1v1, 0)) AS peak_member_elo
+            FROM organizations o
+            LEFT JOIN players p ON p.organization_id = o.id AND p.career_id = o.career_id
+            WHERE {' AND '.join(clauses)}
+            GROUP BY o.id
+            HAVING roster_size > 0 OR o.is_user_owned = 1
+            ORDER BY total_pr DESC, avg_ovr DESC, o.prestige DESC
+            """,
+            params,
+        ).fetchall()
+
+        orgs_out = []
+        for idx, r in enumerate(rows, start=1):
+            stars = conn.execute(
+                """
+                SELECT id, name, overall, pr_score_1v1, main_legend, is_user
+                FROM players
+                WHERE career_id = ? AND organization_id = ?
+                ORDER BY pr_score_1v1 DESC, overall DESC
+                LIMIT 5
+                """,
+                (career_id, r["id"]),
+            ).fetchall()
+            top5_pr = round(sum(float(s["pr_score_1v1"] or 0.0) for s in stars), 1)
+            orgs_out.append(
+                {
+                    "rank": idx,
+                    "id": r["id"],
+                    "name": r["name"],
+                    "tag": r["tag"],
+                    "tier": r["tier"],
+                    "region": r["region"],
+                    "prestige": r["prestige"],
+                    "color_hex": r["color_hex"],
+                    "is_user_owned": bool(r["is_user_owned"]),
+                    "is_originals": bool(r["is_originals"]),
+                    "roster_size": int(r["roster_size"] or 0),
+                    "total_pr": float(r["total_pr"] or 0.0),
+                    "top5_pr": top5_pr,
+                    "avg_pr": float(r["avg_pr"] or 0.0),
+                    "avg_ovr": float(r["avg_ovr"] or 0.0),
+                    "total_earnings": float(r["total_earnings"] or 0.0),
+                    "total_titles": int(r["total_titles"] or 0),
+                    "top_members": [
+                        {
+                            "id": s["id"],
+                            "name": s["name"],
+                            "overall": s["overall"],
+                            "pr_score_1v1": round(float(s["pr_score_1v1"] or 0.0), 1),
+                            "main_legend": s["main_legend"],
+                            "legend_portrait": legend_portrait_url(s["main_legend"]),
+                            "is_user": bool(s["is_user"]),
+                        }
+                        for s in stars[:3]
+                    ],
+                }
+            )
+    return {"total": len(orgs_out), "orgs": orgs_out}
+
+
+@router.get("/rankings/mastery")
+def get_legend_mastery_ranking(
+    career_id: int,
+    legend: Optional[str] = Query(default=None),
+    region: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=10, le=100),
+) -> dict:
+    """
+    Functional Legend Mastery Leaderboard across ALL 45,000+ players (User + NPCs)!
+    Merges players.main_legend_xp with player_legend_xp so every player's live XP growth shows up immediately!
+    """
+    offset = (page - 1) * page_size
+    leg_filter = normalize_legend(legend) if (legend and legend != "ALL") else None
+
+    with get_conn() as conn:
+        extra_clauses = []
+        params: list = [career_id, career_id]
+        if leg_filter:
+            extra_clauses.append("m.legend_name = ?")
+            params.append(leg_filter)
+        if region and region != "ALL":
+            extra_clauses.append("p.region = ?")
+            params.append(region)
+        if search and search.strip():
+            like = f"%{search.strip().lower()}%"
+            extra_clauses.append("(LOWER(p.name) LIKE ? OR LOWER(m.legend_name) LIKE ? OR LOWER(COALESCE(o.name, '')) LIKE ?)")
+            params.extend([like, like, like])
+        where_extra = (" AND " + " AND ".join(extra_clauses)) if extra_clauses else ""
+
+        cte = """
+            WITH mastery_union AS (
+                SELECT id AS player_id, main_legend AS legend_name,
+                       COALESCE(main_legend_xp, 0) AS xp,
+                       COALESCE(main_legend_level, 1) AS level
+                FROM players
+                WHERE career_id = ?
+                UNION ALL
+                SELECT player_id, legend_name, xp, level
+                FROM player_legend_xp
+                WHERE career_id = ?
+            ),
+            mastery_best AS (
+                SELECT player_id, legend_name, MAX(xp) AS xp, MAX(level) AS level
+                FROM mastery_union
+                GROUP BY player_id, legend_name
+            )
+        """
+        total = conn.execute(
+            f"""
+            {cte}
+            SELECT COUNT(*)
+            FROM mastery_best m
+            JOIN players p ON p.id = m.player_id
+            LEFT JOIN organizations o ON o.id = p.organization_id
+            WHERE 1=1 {where_extra}
+            """,
+            params,
+        ).fetchone()[0]
+
+        rows = conn.execute(
+            f"""
+            {cte}
+            SELECT m.player_id, m.legend_name, m.xp, m.level,
+                   p.name, p.region, p.overall, p.elo_1v1, p.is_user,
+                   p.bcx_titles_1v1, p.bcx_titles_2v2, p.midseason_titles_1v1, p.midseason_titles_2v2,
+                   o.name AS org_name, o.tag AS org_tag, o.color_hex AS org_color
+            FROM mastery_best m
+            JOIN players p ON p.id = m.player_id
+            LEFT JOIN organizations o ON o.id = p.organization_id
+            WHERE 1=1 {where_extra}
+            ORDER BY m.level DESC, m.xp DESC, p.overall DESC, p.elo_1v1 DESC
+            LIMIT ? OFFSET ?
+            """,
+            params + [page_size, offset],
+        ).fetchall()
+
+        entries = []
+        for idx, r in enumerate(rows, start=offset + 1):
+            xp_val = int(r["xp"] or 0)
+            lv_calc, into, span = legend_level_from_xp(xp_val)
+            lv = max(int(r["level"] or 1), lv_calc)
+            entries.append(
+                {
+                    "rank": idx,
+                    "player_id": r["player_id"],
+                    "name": r["name"],
+                    "tagged_name": format_tagged_name(r["name"], r["org_name"], r["org_tag"]),
+                    "is_user": bool(r["is_user"]),
+                    "region": r["region"],
+                    "org_name": r["org_name"],
+                    "org_color": r["org_color"],
+                    "overall": r["overall"],
+                    "elo_1v1": r["elo_1v1"],
+                    "legend_name": r["legend_name"],
+                    "legend_portrait": legend_portrait_url(r["legend_name"]),
+                    "level": lv,
+                    "xp": xp_val,
+                    "xp_into_level": into,
+                    "xp_to_next": span,
+                    "progress_pct": 100 if lv >= 100 else min(100, round((into / max(1, span)) * 100)),
+                    "is_gold_name": lv >= 100,
+                    "champion_badges": {
+                        "bcx_1v1": int(r["bcx_titles_1v1"] or 0),
+                        "bcx_2v2": int(r["bcx_titles_2v2"] or 0),
+                        "midseason_1v1": int(r["midseason_titles_1v1"] or 0),
+                        "midseason_2v2": int(r["midseason_titles_2v2"] or 0),
+                    },
+                }
+            )
+
+    return {
+        "page": page,
+        "page_size": page_size,
+        "total": total,
+        "total_pages": max(1, math.ceil(total / page_size)),
+        "legend_filter": leg_filter or "ALL",
+        "all_legends": sorted(l.name for l in LEGENDS),
+        "entries": entries,
+    }
+
+
+@router.get("/rankings/trios")
+def get_trios_rankings_endpoint(
+    career_id: int,
+    region: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+    sort_by: str = Query(default="elo_3v3"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=10, le=100),
+) -> dict:
+    with get_conn() as conn:
+        return get_trios_rankings(
+            conn, career_id, region=region, search=search, sort_by=sort_by, page=page, page_size=page_size
+        )
+
+
+@router.get("/trios")
+def get_trio_hub_endpoint(
+    career_id: int,
+    region: Optional[str] = Query(default=None),
+    search: Optional[str] = Query(default=None),
+) -> dict:
+    with get_conn() as conn:
+        try:
+            return get_trio_hub_data(conn, career_id, region=region, search=search)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/trios/form")
+def form_user_trio_endpoint(career_id: int, req: TrioFormRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return form_user_trio(conn, career_id, req.partner1_id, req.partner2_id, role=req.role)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/trios/legend")
+def set_trio_legend_endpoint(career_id: int, req: TrioLegendRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return set_trio_legend(conn, career_id, req.slot, req.legend_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/trios/train-comp")
+def train_trio_comp_endpoint(career_id: int) -> dict:
+    with get_conn() as conn:
+        try:
+            return train_trio_comp_session(conn, career_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/duos/interactions")
+def get_duo_interactions_endpoint(career_id: int) -> dict:
+    with get_conn() as conn:
+        return list_duo_interactions(conn, career_id)
+
+
+@router.post("/duos/interactions/{interaction_id}/respond")
+def respond_duo_interaction_endpoint(career_id: int, interaction_id: int, req: DuoInteractionRespondRequest) -> dict:
+    with get_conn() as conn:
+        try:
+            return respond_duo_interaction(conn, career_id, interaction_id, req.choice)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/duos")
@@ -552,7 +858,7 @@ def get_duo_hub(
         active_tiers, patch_label, last_patch_date = get_career_weapon_tiers(conn, career_id)
         bc_cache = load_brawlchemist_cache()
 
-        # Also list ALL active 2v2 partners (Camp Duo + Extra Ranked 2v2 Partners, each with separate ELO & MD10!)
+        # Also list ALL active 2v2 partners (Camp Duo + Extra Ranked 2v2 Partners, each with separate ELO, W-L & nested partner!)
         all_user_duos = []
         for ud_r in conn.execute(
             """
@@ -565,12 +871,20 @@ def get_duo_hub(
             (user["id"], career_id, user["id"], user["id"]),
         ).fetchall():
             pt = conn.execute(
-                "SELECT id, name, overall, main_legend, organization_id FROM players WHERE id = ?",
+                """
+                SELECT p.id, p.name, p.overall, p.main_legend, p.region, p.organization_id,
+                       o.name AS org_name, o.tag AS org_tag, o.color_hex AS org_color
+                FROM players p
+                LEFT JOIN organizations o ON o.id = p.organization_id
+                WHERE p.id = ?
+                """,
                 (ud_r["partner_id"],),
             ).fetchone()
             if not pt:
                 continue
             md10_d = bool(ud_r["md10_completed"])
+            pt_portrait = legend_portrait_url(pt["main_legend"])
+            pt_tagged = format_tagged_name(pt["name"], pt["org_name"], pt["org_tag"])
             all_user_duos.append(
                 {
                     "id": ud_r["id"],
@@ -578,9 +892,20 @@ def get_duo_hub(
                     "partner_id": pt["id"],
                     "partner_name": pt["name"],
                     "partner_overall": pt["overall"],
-                    "partner_portrait": legend_portrait_url(pt["main_legend"]),
+                    "partner_portrait": pt_portrait,
+                    "partner": {
+                        "id": pt["id"],
+                        "name": pt["name"],
+                        "tagged_name": pt_tagged,
+                        "overall": pt["overall"],
+                        "main_legend": pt["main_legend"],
+                        "region": pt["region"],
+                        "legend_portrait": pt_portrait,
+                        "org_name": pt["org_name"],
+                        "org_color": pt["org_color"],
+                    },
                     "elo_2v2": ud_r["elo_2v2"],
-                    "peak_elo_2v2": ud_r["peak_elo_2v2"],
+                    "peak_elo_2v2": ud_r["peak_elo_2v2"] if md10_d else 0,
                     "wins": ud_r["wins"],
                     "losses": ud_r["losses"],
                     "chemistry": ud_r["chemistry"],
@@ -592,9 +917,12 @@ def get_duo_hub(
                 }
             )
 
+        duo_interactions = list_duo_interactions(conn, career_id)
+
     return {
         "active_duo": active_duo,
         "user_duos": all_user_duos,
+        "duo_interactions": duo_interactions,
         "candidates": candidates,
         "weapon_tierlist": get_weapon_meta_tierlist(weapon_tiers=active_tiers, include_brawlchemist=True),
         "meta_patch_label": patch_label,

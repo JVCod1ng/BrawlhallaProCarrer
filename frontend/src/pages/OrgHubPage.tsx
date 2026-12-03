@@ -14,6 +14,7 @@ import {
   Globe,
   Lock,
   Palette,
+  Pencil,
   Plane,
   RefreshCw,
   Search,
@@ -101,6 +102,7 @@ export function OrgHubPage({
   const [mainMode, setMainMode] = useState<"1v1" | "2v2">("1v1");
   const [reqLegend, setReqLegend] = useState<string>(meta.legends[0]?.name || "Ada");
   const [renewWeeks, setRenewWeeks] = useState<number>(16);
+  const [renameNick, setRenameNick] = useState<string>("");
 
   // ORGs Increased Duo Trials form state
   const [trialP1, setTrialP1] = useState<string>("");
@@ -133,6 +135,47 @@ export function OrgHubPage({
   useEffect(() => {
     load();
   }, [careerId, recRegion, recSearch]);
+
+  function stripOldTagFromNick(raw: string): string {
+    const trimmed = (raw || "").trim();
+    // Strip common clan tag prefixes like "TAG | Nick", "[TAG] Nick", "TAG // Nick", "TAG • Nick"
+    const pipeIdx = trimmed.lastIndexOf("|");
+    if (pipeIdx >= 0 && pipeIdx < trimmed.length - 2) {
+      return trimmed.slice(pipeIdx + 1).trim();
+    }
+    const bracketMatch = trimmed.match(/^\[[^\]]+\]\s*(.+)$/);
+    if (bracketMatch && bracketMatch[1].trim().length >= 2) {
+      return bracketMatch[1].trim();
+    }
+    const bulletIdx = trimmed.lastIndexOf("•");
+    if (bulletIdx >= 0 && bulletIdx < trimmed.length - 2) {
+      return trimmed.slice(bulletIdx + 1).trim();
+    }
+    const slashIdx = trimmed.lastIndexOf("//");
+    if (slashIdx >= 0 && slashIdx < trimmed.length - 3) {
+      return trimmed.slice(slashIdx + 2).trim();
+    }
+    return trimmed;
+  }
+
+  async function handleRenameMember(playerId: number, customName?: string) {
+    const targetName = (customName ?? renameNick).trim();
+    if (targetName.length < 2) {
+      onNotify("Digite um nick com pelo menos 2 caracteres!", "err");
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.renameOrgMember(careerId, playerId, targetName);
+      onNotify(`Nick atualizado: "${res.old_name}" → "${res.new_name}" (Exibido como: ${res.tagged_name})`);
+      setRenameNick(res.new_name);
+      await Promise.all([load(), onReloadDashboard()]);
+    } catch (err: any) {
+      onNotify(err.message, "err");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleCreateOrg(e: React.FormEvent) {
     e.preventDefault();
@@ -1070,6 +1113,7 @@ export function OrgHubPage({
                           } else {
                             setManagingId(p.id);
                             setReqLegend(p.main_legend);
+                            setRenameNick(p.name || "");
                             setGoalType("camp_top");
                             setGoalTarget(8);
                           }
@@ -1226,6 +1270,40 @@ export function OrgHubPage({
                               className="brawl-btn-gold px-3 py-1 text-[10px] uppercase cursor-pointer"
                             >
                               Renovar Contrato
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* 3b. Rename Member Nick (Strip old clan TAG!) */}
+                        <div className="space-y-1.5 pt-2 border-t border-[#1e344a]">
+                          <div className="text-[10px] uppercase text-[#7ae4e7] flex items-center gap-1">
+                            <Pencil className="w-3.5 h-3.5 text-[#ffd700]" /> Mudar Nick do Membro (Remover TAG de guilda antiga)
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="text"
+                              maxLength={32}
+                              value={renameNick}
+                              onChange={(e) => setRenameNick(e.target.value)}
+                              placeholder="Novo nick sem TAG antiga..."
+                              className="flex-1 min-w-36 rounded border border-[#2d4b68] bg-[#101e2b] px-2.5 py-1 text-[11px] text-white focus:border-[#ffd700] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => setRenameNick(stripOldTagFromNick(renameNick || p.name))}
+                              title="Remove automaticamente prefixos como 'OLD | Nick' ou '[TAG] Nick'"
+                              className="brawl-btn-slate px-2.5 py-1 text-[10px] uppercase cursor-pointer"
+                            >
+                              Limpar TAG Antiga
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => handleRenameMember(p.id)}
+                              className="brawl-btn-gold px-3 py-1 text-[10px] uppercase cursor-pointer"
+                            >
+                              Salvar Nick
                             </button>
                           </div>
                         </div>

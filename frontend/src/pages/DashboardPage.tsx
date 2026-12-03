@@ -30,6 +30,7 @@ import {
   YAxis,
 } from "recharts";
 import { api } from "../api/client";
+import { DuoInteractionsPanel } from "../components/DuoInteractionsPanel";
 import {
   BotDiffBadge,
   LegendAvatar,
@@ -300,7 +301,7 @@ export function DashboardPage({
                 <div>
                   <div className="text-[11px] text-[#7ae4e7] uppercase">BEST ELO</div>
                   <div className="text-2xl text-white font-num brawl-shadow mt-1">
-                    {user.peak_elo_1v1 ?? user.elo_1v1}
+                    {user.md10_1v1_completed === false ? 0 : (user.peak_elo_1v1 ?? user.elo_1v1)}
                   </div>
                 </div>
               </div>
@@ -480,6 +481,18 @@ export function DashboardPage({
             <Mail className="w-4 h-4" /> Abrir E-mails
           </button>
         </div>
+      )}
+
+      {/* Official Camp Duo Active Interactions / Missions Banner */}
+      {data.duo_interactions && (data.duo_interactions.active?.length || 0) > 0 && (
+        <DuoInteractionsPanel
+          careerId={career.id}
+          interactionsData={data.duo_interactions}
+          compact
+          onResponded={onReload}
+          onNotify={onNotify}
+          onNavigate={onNavigate}
+        />
       )}
 
       {/* Active Matches Alert */}

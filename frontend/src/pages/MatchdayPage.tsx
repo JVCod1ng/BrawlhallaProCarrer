@@ -184,9 +184,14 @@ export function MatchdayPage({
       : "";
     const statTag = ptsGained ? ` • UP: ${ptsGained}!` : "";
 
+    const missionTag =
+      res.duo_missions_completed && res.duo_missions_completed.length > 0
+        ? ` • MISSÃO DO DUO CONCLUÍDA (${res.duo_missions_completed[0].reward})!`
+        : "";
+
     if (res.md10_just_completed) {
       onNotify(
-        `MD10 2v2 CONCLUÍDA! ELO Oficial da Dupla Revelado: ${res.revealed_elo_2v2}!${legTag}${statTag}`
+        `MD10 CONCLUÍDA! ELO Oficial Revelado: ${res.revealed_elo_2v2}!${legTag}${statTag}${missionTag}`
       );
       return;
     }
@@ -206,7 +211,7 @@ export function MatchdayPage({
         res.md10_games !== null && res.md10_games !== undefined && res.md10_games < 10
           ? ` • MD10: ${res.md10_games}/10`
           : ` • ELO: ${delta >= 0 ? `+${delta}` : delta}`;
-      onNotify(`Série finalizada (${res.score1}-${res.score2})!${md10Suffix}${sweepTag}${legTag}${statTag}${rematchTag}`);
+      onNotify(`Série finalizada (${res.score1}-${res.score2})!${md10Suffix}${sweepTag}${legTag}${statTag}${missionTag}${rematchTag}`);
     } else {
       onNotify(`${prefix} ${res.game_number} registrado! Placar: ${res.score1}-${res.score2}${legTag}`);
     }
@@ -504,10 +509,14 @@ export function MatchdayPage({
               )}
               {side1.comp && (
                 <div className="rounded-lg bg-[#102233] border border-[#2f5170] px-3 py-1 text-[10px] flex items-center justify-between">
-                  <span className="text-[#9cb5cc] uppercase">
-                    Comp 2v2: <strong className="text-white">{side1.comp.legend_a} + {side1.comp.legend_b}</strong>
+                  <span className="text-[#9cb5cc] uppercase truncate">
+                    Comp {series.mode.toUpperCase()}:{" "}
+                    <strong className="text-white">
+                      {side1.comp.legend_a} + {side1.comp.legend_b}
+                      {side1.comp.legend_c ? ` + ${side1.comp.legend_c}` : ""}
+                    </strong>
                   </span>
-                  <span className="font-num px-1.5 py-0.5 rounded text-[#0c1622]" style={{ backgroundColor: side1.comp.color }}>
+                  <span className="font-num px-1.5 py-0.5 rounded text-[#0c1622] shrink-0" style={{ backgroundColor: side1.comp.color }}>
                     {side1.comp.comp_tier} • {side1.comp.comp_synergy ?? side1.comp.meta_score}
                   </span>
                 </div>
@@ -618,10 +627,14 @@ export function MatchdayPage({
             <div className="md:col-span-4 space-y-2.5">
               {side2.comp && (
                 <div className="rounded-lg bg-[#29151d] border border-[#5c2b33] px-3 py-1 text-[10px] flex items-center justify-between">
-                  <span className="text-[#d6a9b1] uppercase">
-                    Comp 2v2: <strong className="text-white">{side2.comp.legend_a} + {side2.comp.legend_b}</strong>
+                  <span className="text-[#d6a9b1] uppercase truncate">
+                    Comp {series.mode.toUpperCase()}:{" "}
+                    <strong className="text-white">
+                      {side2.comp.legend_a} + {side2.comp.legend_b}
+                      {side2.comp.legend_c ? ` + ${side2.comp.legend_c}` : ""}
+                    </strong>
                   </span>
-                  <span className="font-num px-1.5 py-0.5 rounded text-[#0c1622]" style={{ backgroundColor: side2.comp.color }}>
+                  <span className="font-num px-1.5 py-0.5 rounded text-[#0c1622] shrink-0" style={{ backgroundColor: side2.comp.color }}>
                     {side2.comp.comp_tier} • {side2.comp.comp_synergy ?? side2.comp.meta_score}
                   </span>
                 </div>

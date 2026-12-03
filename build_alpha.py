@@ -27,7 +27,7 @@ SEED_JSON_FILES = [
 ]
 
 README_TEXT = """====================================================================
-  PRO BRAWLHALLA CAREER — VERSAO ALPHA (v0.11.1-alpha)
+  PRO BRAWLHALLA CAREER — VERSAO ALPHA (v0.12.0-alpha)
 ====================================================================
 
 COMO JOGAR:

@@ -183,8 +183,10 @@ def delete_career(career_id: int) -> dict:
             for tbl in (
                 "series",
                 "tournaments",
+                "duo_interactions",
                 "duo_comp_mastery",
                 "duos",
+                "trios",
                 "player_legend_xp",
                 "player_titles",
                 "friends",
@@ -474,6 +476,8 @@ def get_dashboard(career_id: int) -> dict:
         )
         user_prestige = build_player_prestige_fields(conn, user, active_legend=user["main_legend"])
         friends_list = get_friends_list(conn, career_id)
+        from app.engine.duo_interactions import list_duo_interactions
+        duo_interactions_data = list_duo_interactions(conn, career_id)
 
     if career["replays_dir"] and str(watcher_manager.watch_dir) != career["replays_dir"]:
         watcher_manager.start(Path(career["replays_dir"]))
@@ -529,6 +533,7 @@ def get_dashboard(career_id: int) -> dict:
         "career": career_dict,
         "user": user_dict,
         "active_duo": active_duo,
+        "duo_interactions": duo_interactions_data,
         "active_contract": dict(contract) if contract else None,
         "active_sponsors": active_sponsors,
         "active_series": active_series,

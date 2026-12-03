@@ -360,7 +360,7 @@ ANNUAL_EVENT_TEMPLATES: list[dict] = [
     },
     {
         "event_key": "triples_26",
-        "base_name": "Eternal Sports Triples Championship",
+        "base_name": "Eternal Sports Triples 3v3 Championship",
         "series_key": "triples",
         "annual": True,
         "month": 3,
@@ -368,18 +368,20 @@ ANNUAL_EVENT_TEMPLATES: list[dict] = [
         "weekday": 5,
         "tier": "special",
         "variant": "triples",
-        "modes": ("2v2",),
-        "format": "single_elimination",
+        "modes": ("3v3",),
+        "format": "double_elimination",
         "scope": "regional",
         "banner": "/assets/camps/community_26.png",
-        "size_1v1": 64,
-        "size_2v2_duos": 64,
+        "size_1v1": 0,
+        "size_2v2_duos": 0,
+        "size_3v3_trios": 32,
         "prize_1v1": 0.0,
-        "prize_2v2": 7500.0,
-        "points": 180,
+        "prize_2v2": 0.0,
+        "prize_3v3": 12000.0,
+        "points": 240,
         "bo_early": 3,
         "bo_finals": 5,
-        "description": "Campeonato especial Eternal Sports Triples — caos coordenado em equipe com premiação oficial!",
+        "description": "Campeonato oficial Eternal Sports Triples 3v3 Padrão — 32 trios (96 jogadores) em Double Elimination!",
     },
     # ── ABRIL ──────────────────────────────────────────────────────────────
     {
@@ -503,6 +505,31 @@ ANNUAL_EVENT_TEMPLATES: list[dict] = [
         "bo_early": 3,
         "bo_finals": 5,
         "description": "Fim de semana de Duplas do Spring Championship — 256 duplas (512 jogadores) em Double Elimination.",
+    },
+    {
+        "event_key": "triples_open_1",
+        "base_name": "Valhalla Triples 3v3",
+        "series_key": "valhalla_triples",
+        "annual": False,
+        "month": 5,
+        "day": 9,
+        "weekday": 5,
+        "tier": "community",
+        "variant": "standard",
+        "modes": ("3v3",),
+        "format": "single_elimination",
+        "scope": "regional",
+        "banner": "/assets/camps/community_26.png",
+        "size_1v1": 0,
+        "size_2v2_duos": 0,
+        "size_3v3_trios": 32,
+        "prize_1v1": 0.0,
+        "prize_2v2": 0.0,
+        "prize_3v3": 7500.0,
+        "points": 195,
+        "bo_early": 3,
+        "bo_finals": 5,
+        "description": "Torneio comunitário 3v3 Padrão reunindo 32 trios regionais (96 jogadores) em chave eliminatória!",
     },
     {
         "event_key": "sabrawldo_4",
@@ -864,7 +891,7 @@ ANNUAL_EVENT_TEMPLATES: list[dict] = [
     },
     {
         "event_key": "crews_26",
-        "base_name": "Eternal Sports Crew Battle Championship",
+        "base_name": "Eternal Sports 3v3 Crew Battle Championship",
         "series_key": "crew_battle",
         "annual": True,
         "month": 8,
@@ -872,18 +899,20 @@ ANNUAL_EVENT_TEMPLATES: list[dict] = [
         "weekday": 5,
         "tier": "special",
         "variant": "crew_battle",
-        "modes": ("1v1",),
+        "modes": ("3v3",),
         "format": "double_elimination",
         "scope": "regional",
         "banner": "/assets/camps/crews_26.webp",
-        "size_1v1": 64,
+        "size_1v1": 0,
         "size_2v2_duos": 0,
-        "prize_1v1": 10000.0,
+        "size_3v3_trios": 32,
+        "prize_1v1": 0.0,
         "prize_2v2": 0.0,
-        "points": 240,
+        "prize_3v3": 15000.0,
+        "points": 280,
         "bo_early": 5,
         "bo_finals": 5,
-        "description": "Etapa oficial Eternal Sports CREWS — séries MD5 no formato Crew Stock Battle!",
+        "description": "Etapa oficial Eternal Sports 3v3 CREW BATTLE — 32 equipes (96 jogadores) em séries MD5 no formato Crew Stock Battle!",
     },
     # ── SETEMBRO ───────────────────────────────────────────────────────────
     {
@@ -985,6 +1014,31 @@ ANNUAL_EVENT_TEMPLATES: list[dict] = [
         "description": "Fim de semana de Duplas do Autumn Championship — 256 duplas (512 jogadores) rumo ao BCX!",
     },
     # ── OUTUBRO ────────────────────────────────────────────────────────────
+    {
+        "event_key": "triples_open_2",
+        "base_name": "Valhalla Triples 3v3",
+        "series_key": "valhalla_triples",
+        "annual": False,
+        "month": 10,
+        "day": 3,
+        "weekday": 5,
+        "tier": "community",
+        "variant": "standard",
+        "modes": ("3v3",),
+        "format": "double_elimination",
+        "scope": "regional",
+        "banner": "/assets/camps/community_26.png",
+        "size_1v1": 0,
+        "size_2v2_duos": 0,
+        "size_3v3_trios": 32,
+        "prize_1v1": 0.0,
+        "prize_2v2": 0.0,
+        "prize_3v3": 9000.0,
+        "points": 220,
+        "bo_early": 3,
+        "bo_finals": 5,
+        "description": "Segunda etapa oficial do circuito 3v3 Padrão — 32 trios em Double Elimination!",
+    },
     {
         "event_key": "moose_3",
         "base_name": "Moose Wars",
@@ -1306,8 +1360,11 @@ def resolve_year_events(year: int, region: str) -> list[dict]:
                 "size_2v2_duos": tpl["size_2v2_duos"] if "2v2" in modes else 0,
                 "size_2v2_players": (tpl["size_2v2_duos"] * 2) if "2v2" in modes else 0,
                 "players_2v2": (tpl["size_2v2_duos"] * 2) if "2v2" in modes else 0,
+                "size_3v3_trios": tpl.get("size_3v3_trios", 32) if "3v3" in modes else 0,
+                "size_3v3_players": (tpl.get("size_3v3_trios", 32) * 3) if "3v3" in modes else 0,
                 "prize_1v1": float(tpl["prize_1v1"]),
                 "prize_2v2": float(tpl["prize_2v2"]),
+                "prize_3v3": float(tpl.get("prize_3v3", 0.0)),
                 "points": int(tpl["points"]),
                 "bo_early": int(tpl["bo_early"]),
                 "bo_finals": int(tpl["bo_finals"]),
@@ -1411,10 +1468,15 @@ def build_month_calendar(
 
     uid = career["user_player_id"]
     user_duo = conn.execute(
-        "SELECT id FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) LIMIT 1",
+        "SELECT id FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) ORDER BY is_camp_duo DESC, id DESC LIMIT 1",
         (career_id, uid, uid),
     ).fetchone()
     user_duo_id = user_duo["id"] if user_duo else -1
+    user_trio = conn.execute(
+        "SELECT id FROM trios WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?) ORDER BY is_camp_trio DESC, id DESC LIMIT 1",
+        (career_id, uid, uid, uid),
+    ).fetchone()
+    user_trio_id = user_trio["id"] if user_trio else -1
 
     # Map tournament_id -> user placement & active series
     t_ids = [r["id"] for r in db_tournaments]
@@ -1426,9 +1488,9 @@ def build_month_calendar(
             f"""
             SELECT tournament_id, final_placement
             FROM tournament_entries
-            WHERE tournament_id IN ({placeholders}) AND (player_id = ? OR duo_id = ?)
+            WHERE tournament_id IN ({placeholders}) AND (player_id = ? OR duo_id = ? OR trio_id = ?)
             """,
-            (*t_ids, uid, user_duo_id),
+            (*t_ids, uid, user_duo_id, user_trio_id),
         ).fetchall():
             user_placements[r["tournament_id"]] = r["final_placement"]
 

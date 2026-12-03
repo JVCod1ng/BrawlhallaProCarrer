@@ -82,17 +82,17 @@ def apply_series_elo(
       - 2x ELO gain on a 2-0 sweep in Ranked MD3!
       - Accelerated chemistry & zero-drop on losses for Same-Org Duos!
     """
-    elo_col = "elo_1v1" if mode == "1v1" else "elo_2v2"
-    peak_col = "peak_elo_1v1" if mode == "1v1" else "peak_elo_2v2"
-    win_col = "wins_1v1" if mode == "1v1" else "wins_2v2"
-    loss_col = "losses_1v1" if mode == "1v1" else "losses_2v2"
+    elo_col = "elo_1v1" if mode == "1v1" else ("elo_3v3" if mode == "3v3" else "elo_2v2")
+    peak_col = "peak_elo_1v1" if mode == "1v1" else ("peak_elo_3v3" if mode == "3v3" else "peak_elo_2v2")
+    win_col = "wins_1v1" if mode == "1v1" else ("wins_3v3" if mode == "3v3" else "wins_2v2")
+    loss_col = "losses_1v1" if mode == "1v1" else ("losses_3v3" if mode == "3v3" else "losses_2v2")
 
     def fetch_players(pids: list[int]) -> list[sqlite3.Row]:
         valid = [pid for pid in pids if pid is not None]
         if not valid:
             return []
         q = (
-            f"SELECT id, name, is_user, organization_id, {elo_col} AS elo, {peak_col} AS peak_elo, "
+            f"SELECT id, name, is_user, organization_id, COALESCE({elo_col}, 1500) AS elo, COALESCE({peak_col}, 0) AS peak_elo, "
             f"COALESCE(elo_2v2_individual, elo_2v2, 1500) AS elo_2v2_ind, "
             f"COALESCE(peak_elo_2v2_individual, peak_elo_2v2, 1500) AS peak_2v2_ind "
             f"FROM players WHERE id IN ({','.join('?' * len(valid))})"
@@ -205,11 +205,33 @@ def apply_series_elo(
             )
             if row["is_user"]:
                 user_won = True
+        elif mode == "3v3":
+            old_3 = int(row["elo"])
+            new_3 = max(850, old_3 + gain)
+            new_3_peak = max(int(row["peak_elo"] or 0), new_3)
+            conn.execute(
+                """
+                UPDATE players
+                SET elo_3v3 = ?, peak_elo_3v3 = ?,
+                    wins_3v3 = wins_3v3 + ?, losses_3v3 = losses_3v3 + ?,
+                    form = MIN(99, form + 2)
+                WHERE id = ?
+                """,
+                (new_3, new_3_peak, w_add_wins, w_add_losses, row["id"]),
+            )
+            if row["is_user"]:
+                user_won = True
         else:
             old_elo = int(row["elo"])
             step_gain = round(gain * 1.75) if (row["is_user"] and user_in_1v1_md10) else gain
             new_elo = max(800, old_elo + step_gain)
-            new_peak = max(int(row["peak_elo"]), new_elo)
+            # Peak ELO stays 0 during 1v1 MD10, revealing on MD10 completion!
+            if row["is_user"] and user_in_1v1_md10:
+                new_m1 = min(10, int(career_row["md10_1v1_games"] or 0) + total_games_played)
+                done_m1 = new_m1 >= 10
+                new_peak = new_elo if done_m1 else 0
+            else:
+                new_peak = max(int(row["peak_elo"] or 0), new_elo)
             conn.execute(
                 f"""
                 UPDATE players
@@ -231,8 +253,6 @@ def apply_series_elo(
                     (career_id, row["id"], mode, season, week, ev_date, old_elo, new_elo, series_id, now),
                 )
                 if user_in_1v1_md10:
-                    new_m1 = min(10, int(career_row["md10_1v1_games"] or 0) + total_games_played)
-                    done_m1 = new_m1 >= 10
                     conn.execute(
                         "UPDATE careers SET md10_1v1_games = ?, md10_1v1_completed = ? WHERE id = ?",
                         (new_m1, int(done_m1), career_id),
@@ -266,6 +286,19 @@ def apply_series_elo(
                     "delta": new_ind - old_ind,
                 }
             )
+        elif mode == "3v3":
+            old_3 = int(row["elo"])
+            new_3 = max(850, old_3 + loss)
+            conn.execute(
+                """
+                UPDATE players
+                SET elo_3v3 = ?,
+                    wins_3v3 = wins_3v3 + ?, losses_3v3 = losses_3v3 + ?,
+                    form = MAX(40, form - 2)
+                WHERE id = ?
+                """,
+                (new_3, l_add_wins, l_add_losses, row["id"]),
+            )
         else:
             old_elo = int(row["elo"])
             step_loss = max(-26, round(loss * 0.85)) if (row["is_user"] and user_in_1v1_md10) else loss
@@ -292,6 +325,8 @@ def apply_series_elo(
                 if user_in_1v1_md10:
                     new_m1 = min(10, int(career_row["md10_1v1_games"] or 0) + total_games_played)
                     done_m1 = new_m1 >= 10
+                    if done_m1:
+                        conn.execute("UPDATE players SET peak_elo_1v1 = ? WHERE id = ?", (new_elo, row["id"]))
                     conn.execute(
                         "UPDATE careers SET md10_1v1_games = ?, md10_1v1_completed = ? WHERE id = ?",
                         (new_m1, int(done_m1), career_id),
@@ -299,7 +334,7 @@ def apply_series_elo(
                     md10_1v1_games_out = new_m1
                     md10_1v1_just_completed = done_m1
 
-    # Update 2v2 Duos (SEPARATE Team ELO per pair!) + Real MD10 calibration from 1500 + Friend/ORG Synergy!
+    # Update 2v2 Duos (SEPARATE Team ELO per pair with AUTHENTIC Team-vs-Opponent ELO catch-up math!)
     if mode == "2v2":
         if post_match_2v2_ind:
             post_match_2v2_ind.sort(key=lambda x: (x["side"], 0 if x["is_user"] else 1))
@@ -307,28 +342,37 @@ def apply_series_elo(
                 "UPDATE series SET post_match_2v2_ind_json = ? WHERE id = ?",
                 (json.dumps(post_match_2v2_ind, ensure_ascii=False), series_id),
             )
-        for side_rows, won, add_w, add_l in (
-            (winners, True, w_add_wins, w_add_losses),
-            (losers, False, l_add_wins, l_add_losses),
+
+        def _fetch_duo_for_side(s_rows):
+            if len(s_rows) != 2:
+                return None
+            a_id, b_id = s_rows[0]["id"], s_rows[1]["id"]
+            return conn.execute(
+                """
+                SELECT * FROM duos
+                WHERE career_id = ?
+                  AND ((player1_id = ? AND player2_id = ?) OR (player1_id = ? AND player2_id = ?))
+                ORDER BY is_active DESC, id DESC LIMIT 1
+                """,
+                (career_id, a_id, b_id, b_id, a_id),
+            ).fetchone()
+
+        w_duo = _fetch_duo_for_side(winners)
+        l_duo = _fetch_duo_for_side(losers)
+        w_avg_ind = sum(r["elo_2v2_ind"] for r in winners) / max(1, len(winners))
+        l_avg_ind = sum(r["elo_2v2_ind"] for r in losers) / max(1, len(losers))
+
+        for side_rows, duo, opp_duo, opp_avg_ind, won, add_w, add_l in (
+            (winners, w_duo, l_duo, l_avg_ind, True, w_add_wins, w_add_losses),
+            (losers, l_duo, w_duo, w_avg_ind, False, l_add_wins, l_add_losses),
         ):
-            if len(side_rows) == 2:
+            if len(side_rows) == 2 and duo:
                 a, b = side_rows[0]["id"], side_rows[1]["id"]
                 same_org = bool(
                     side_rows[0]["organization_id"]
                     and side_rows[0]["organization_id"] == side_rows[1]["organization_id"]
                 )
                 is_user_duo = any(r["is_user"] for r in side_rows)
-                duo = conn.execute(
-                    """
-                    SELECT * FROM duos
-                    WHERE career_id = ?
-                      AND ((player1_id = ? AND player2_id = ?) OR (player1_id = ? AND player2_id = ?))
-                    ORDER BY is_active DESC, id DESC LIMIT 1
-                    """,
-                    (career_id, a, b, b, a),
-                ).fetchone()
-                if not duo:
-                    continue
 
                 is_friend_duo = False
                 if is_user_duo:
@@ -346,21 +390,44 @@ def apply_series_elo(
                             (new_gt, new_flv, fr["id"]),
                         )
 
+                old_duo_elo = int(duo["elo_2v2"])
+                # Authentic Brawlhalla 2v2 Team ELO math:
+                # Compare OUR TEAM's actual ELO against the OPPONENT's real lobby strength (max of opp team ELO & opp ind ELO)!
+                # So a 1620 Gold/Plat team beating 2400-2800 opponents earns HUGE ELO (+34..+54) and barely loses (-2..-6)!
+                opp_team_ref = max(int(opp_duo["elo_2v2"]) if opp_duo else 1500, round(opp_avg_ind))
+                k_team = k * (1.35 if old_duo_elo < 2050 else (1.15 if old_duo_elo < 2350 else 1.0))
+                if won:
+                    t_gain, _ = compute_elo_delta(old_duo_elo, opp_team_ref, k_team, dominance)
+                    # Extra catch-up acceleration when a low-ELO team beats much higher-ELO opponents!
+                    elo_gap = opp_team_ref - old_duo_elo
+                    if elo_gap >= 300:
+                        t_gain = round(t_gain + min(26, elo_gap / 32.0))
+                    if is_ranked_md3_sweep:
+                        t_gain = t_gain * 2
+                    t_delta_base = max(4, t_gain)
+                else:
+                    _, t_loss = compute_elo_delta(opp_team_ref, old_duo_elo, k_team, dominance)
+                    elo_gap = opp_team_ref - old_duo_elo
+                    if elo_gap >= 350:
+                        t_loss = max(-6, round(t_loss * 0.45))
+                    t_delta_base = min(-2, t_loss)
+
                 in_md10 = is_user_duo and not duo["md10_completed"]
                 md10_step = total_games_played if is_ranked else 1
                 if in_md10:
-                    # Real MD10 starting from 1500: strong placement steps (+32..+56 win / -16..-32 loss)!
-                    duo_delta = max(24, min(58, round(gain * 1.9))) if won else max(-34, min(-14, round(loss * 1.15)))
+                    duo_delta = max(26, min(68, round(t_delta_base * 1.45))) if won else max(-24, min(-3, round(t_delta_base * 0.85)))
                     new_md10 = min(10, int(duo["md10_games"] or 0) + md10_step)
                     done_now = new_md10 >= 10
                 else:
-                    duo_delta = gain if won else loss
+                    duo_delta = t_delta_base
                     new_md10 = int(duo["md10_games"] or 0)
                     done_now = bool(duo["md10_completed"])
 
-                old_duo_elo = int(duo["elo_2v2"])
                 new_duo_elo = max(850, old_duo_elo + duo_delta)
-                new_duo_peak = max(int(duo["peak_elo_2v2"] or old_duo_elo), new_duo_elo)
+                if is_user_duo and in_md10:
+                    new_duo_peak = new_duo_elo if done_now else 0
+                else:
+                    new_duo_peak = max(int(duo["peak_elo_2v2"] or 0), new_duo_elo)
                 chem_gain = 3 + (2 if same_org else 0) + (1 if is_friend_duo else 0)
                 chem_delta = chem_gain if won else (0 if (same_org or is_friend_duo) else -1)
 
@@ -394,11 +461,108 @@ def apply_series_elo(
                     if in_md10 and done_now:
                         md10_just_completed = True
                         revealed_elo_2v2 = new_duo_elo
-                    # Mirror best active calibrated duo ELO onto players.elo_2v2 for summary compatibility
                     if done_now:
                         conn.execute(
-                            "UPDATE players SET elo_2v2 = ?, peak_elo_2v2 = MAX(peak_elo_2v2, ?) WHERE id = ?",
+                            "UPDATE players SET elo_2v2 = ?, peak_elo_2v2 = MAX(COALESCE(peak_elo_2v2, 0), ?) WHERE id = ?",
                             (new_duo_elo, new_duo_elo, uid),
+                        )
+
+    # Update 3v3 Trios (SEPARATE Team ELO per 3-player squad with catch-up math & MD10!)
+    if mode == "3v3":
+        def _fetch_trio_for_side(s_rows):
+            if len(s_rows) != 3:
+                return None
+            a_id, b_id, c_id = s_rows[0]["id"], s_rows[1]["id"], s_rows[2]["id"]
+            return conn.execute(
+                """
+                SELECT * FROM trios
+                WHERE career_id = ?
+                  AND player1_id IN (?, ?, ?) AND player2_id IN (?, ?, ?) AND player3_id IN (?, ?, ?)
+                ORDER BY is_active DESC, id DESC LIMIT 1
+                """,
+                (career_id, a_id, b_id, c_id, a_id, b_id, c_id, a_id, b_id, c_id),
+            ).fetchone()
+
+        w_trio = _fetch_trio_for_side(winners)
+        l_trio = _fetch_trio_for_side(losers)
+        w_avg_3 = sum(r["elo"] for r in winners) / max(1, len(winners))
+        l_avg_3 = sum(r["elo"] for r in losers) / max(1, len(losers))
+
+        for side_rows, trio, opp_trio, opp_avg_3, won, add_w, add_l in (
+            (winners, w_trio, l_trio, l_avg_3, True, w_add_wins, w_add_losses),
+            (losers, l_trio, w_trio, w_avg_3, False, l_add_wins, l_add_losses),
+        ):
+            if len(side_rows) == 3 and trio:
+                orgs = [r["organization_id"] for r in side_rows if r["organization_id"]]
+                same_org_3 = len(orgs) >= 2 and len(set(orgs)) < len(orgs)
+                is_user_trio = any(r["is_user"] for r in side_rows)
+                old_t_elo = int(trio["elo_3v3"])
+                opp_ref = max(int(opp_trio["elo_3v3"]) if opp_trio else 1500, round(opp_avg_3))
+                k_team = k * (1.35 if old_t_elo < 2050 else (1.15 if old_t_elo < 2350 else 1.0))
+
+                if won:
+                    t_gain, _ = compute_elo_delta(old_t_elo, opp_ref, k_team, dominance)
+                    elo_gap = opp_ref - old_t_elo
+                    if elo_gap >= 300:
+                        t_gain = round(t_gain + min(26, elo_gap / 32.0))
+                    if is_ranked_md3_sweep:
+                        t_gain = t_gain * 2
+                    t_delta_base = max(4, t_gain)
+                else:
+                    _, t_loss = compute_elo_delta(opp_ref, old_t_elo, k_team, dominance)
+                    elo_gap = opp_ref - old_t_elo
+                    if elo_gap >= 350:
+                        t_loss = max(-6, round(t_loss * 0.45))
+                    t_delta_base = min(-2, t_loss)
+
+                in_md10 = is_user_trio and not trio["md10_completed"]
+                md10_step = total_games_played if is_ranked else 1
+                if in_md10:
+                    trio_delta = max(26, min(68, round(t_delta_base * 1.45))) if won else max(-24, min(-3, round(t_delta_base * 0.85)))
+                    new_md10 = min(10, int(trio["md10_games"] or 0) + md10_step)
+                    done_now = new_md10 >= 10
+                else:
+                    trio_delta = t_delta_base
+                    new_md10 = int(trio["md10_games"] or 0)
+                    done_now = bool(trio["md10_completed"])
+
+                new_t_elo = max(850, old_t_elo + trio_delta)
+                if is_user_trio and in_md10:
+                    new_t_peak = new_t_elo if done_now else 0
+                else:
+                    new_t_peak = max(int(trio["peak_elo_3v3"] or 0), new_t_elo)
+                chem_delta = (4 if same_org_3 else 3) if won else (0 if same_org_3 else -1)
+
+                conn.execute(
+                    """
+                    UPDATE trios
+                    SET elo_3v3 = ?, peak_elo_3v3 = ?,
+                        wins = wins + ?, losses = losses + ?,
+                        chemistry = MIN(100, MAX(20, chemistry + ?)),
+                        md10_games = ?, md10_completed = ?
+                    WHERE id = ?
+                    """,
+                    (new_t_elo, new_t_peak, add_w, add_l, chem_delta, new_md10, int(done_now), trio["id"]),
+                )
+
+                if is_user_trio:
+                    user_delta = trio_delta
+                    md10_games_out = new_md10
+                    uid = next(r["id"] for r in side_rows if r["is_user"])
+                    conn.execute(
+                        """
+                        INSERT INTO elo_history (career_id, player_id, mode, season, week, event_date, elo_before, elo_after, series_id, recorded_at)
+                        VALUES (?, ?, '3v3', ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (career_id, uid, season, week, ev_date, old_t_elo, new_t_elo, series_id, now),
+                    )
+                    if in_md10 and done_now:
+                        md10_just_completed = True
+                        revealed_elo_2v2 = new_t_elo
+                    if done_now:
+                        conn.execute(
+                            "UPDATE players SET elo_3v3 = ?, peak_elo_3v3 = MAX(COALESCE(peak_elo_3v3, 0), ?) WHERE id = ?",
+                            (new_t_elo, new_t_elo, uid),
                         )
 
     return {

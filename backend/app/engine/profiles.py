@@ -100,8 +100,8 @@ def award_official_titles_for_tournament(
         if not spec:
             continue
         title_text, color_hex = spec
-        pa, pb, _ = entry_map.get(e["id"], (None, None, False))
-        for pid in [x for x in (pa, pb) if x is not None]:
+        emap_val = entry_map.get(e["id"], (None, None, None, False))
+        for pid in [x for x in emap_val[:-1] if x is not None]:
             dup = conn.execute(
                 "SELECT 1 FROM player_titles WHERE career_id = ? AND player_id = ? AND title_text = ? LIMIT 1",
                 (t_row["career_id"], pid, title_text),

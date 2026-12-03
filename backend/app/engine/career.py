@@ -91,6 +91,7 @@ def perform_weekly_training(conn: sqlite3.Connection, career_id: int, focus: str
             FROM duos d
             JOIN players p ON p.id = CASE WHEN d.player1_id = ? THEN d.player2_id ELSE d.player1_id END
             WHERE d.career_id = ? AND d.is_active = 1 AND (d.player1_id = ? OR d.player2_id = ?)
+            ORDER BY d.is_camp_duo DESC, d.id DESC
             LIMIT 1
             """,
             (user["id"], career_id, user["id"], user["id"]),
@@ -294,7 +295,7 @@ def evaluate_duo_invite(
             career_id, player1_id, player2_id, team_name, region,
             chemistry, elo_2v2, peak_elo_2v2, api_tier,
             md10_games, md10_completed, wins, losses, is_camp_duo, is_active, formed_week
-        ) VALUES (?, ?, ?, ?, ?, ?, 1500, 1500, NULL, 0, 0, 0, 0, ?, 1, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, 1500, 0, NULL, 0, 0, 0, 0, ?, 1, ?)
         """,
         (
             career_id, user["id"], target["id"],

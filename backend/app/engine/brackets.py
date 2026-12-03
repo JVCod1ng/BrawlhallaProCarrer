@@ -112,29 +112,37 @@ def _nearest_power_of_two(count: int) -> int:
     return size
 
 
-def _entry_players_map(conn: sqlite3.Connection, tournament_id: int) -> dict[int, tuple[Optional[int], Optional[int], bool]]:
-    """Loads {entry_id: (pa_id, pb_id, involves_user)} in ONE fast query."""
+def _entry_players_map(conn: sqlite3.Connection, tournament_id: int) -> dict[int, tuple[Optional[int], Optional[int], Optional[int], bool]]:
+    """Loads {entry_id: (pa_id, pb_id, pc_id, involves_user)} in ONE fast query (1v1, 2v2, 3v3!)."""
     rows = conn.execute(
         """
-        SELECT te.id AS entry_id, te.player_id, te.duo_id,
+        SELECT te.id AS entry_id, te.player_id, te.duo_id, te.trio_id,
                p_solo.is_user AS solo_user,
                d.player1_id AS d_p1, d.player2_id AS d_p2,
-               p1.is_user AS d_u1, p2.is_user AS d_u2
+               p1.is_user AS d_u1, p2.is_user AS d_u2,
+               t.player1_id AS t_p1, t.player2_id AS t_p2, t.player3_id AS t_p3,
+               tp1.is_user AS t_u1, tp2.is_user AS t_u2, tp3.is_user AS t_u3
         FROM tournament_entries te
         LEFT JOIN players p_solo ON p_solo.id = te.player_id
         LEFT JOIN duos d ON d.id = te.duo_id
         LEFT JOIN players p1 ON p1.id = d.player1_id
         LEFT JOIN players p2 ON p2.id = d.player2_id
+        LEFT JOIN trios t ON t.id = te.trio_id
+        LEFT JOIN players tp1 ON tp1.id = t.player1_id
+        LEFT JOIN players tp2 ON tp2.id = t.player2_id
+        LEFT JOIN players tp3 ON tp3.id = t.player3_id
         WHERE te.tournament_id = ?
         """,
         (tournament_id,),
     ).fetchall()
-    out: dict[int, tuple[Optional[int], Optional[int], bool]] = {}
+    out: dict[int, tuple[Optional[int], Optional[int], Optional[int], bool]] = {}
     for r in rows:
-        if r["duo_id"]:
-            out[r["entry_id"]] = (r["d_p1"], r["d_p2"], bool(r["d_u1"] or r["d_u2"]))
+        if r["trio_id"]:
+            out[r["entry_id"]] = (r["t_p1"], r["t_p2"], r["t_p3"], bool(r["t_u1"] or r["t_u2"] or r["t_u3"]))
+        elif r["duo_id"]:
+            out[r["entry_id"]] = (r["d_p1"], r["d_p2"], None, bool(r["d_u1"] or r["d_u2"]))
         else:
-            out[r["entry_id"]] = (r["player_id"], None, bool(r["solo_user"]))
+            out[r["entry_id"]] = (r["player_id"], None, None, bool(r["solo_user"]))
     return out
 
 
@@ -263,13 +271,13 @@ def generate_bracket(
     insert_rows = []
     for n in nodes:
         e1, e2 = n["e1"], n["e2"]
-        p1a, p1b, u1 = entry_map.get(e1, (None, None, False)) if e1 else (None, None, False)
-        p2a, p2b, u2 = entry_map.get(e2, (None, None, False)) if e2 else (None, None, False)
+        p1a, p1b, p1c, u1 = entry_map.get(e1, (None, None, None, False)) if e1 else (None, None, None, False)
+        p2a, p2b, p2c, u2 = entry_map.get(e2, (None, None, None, False)) if e2 else (None, None, None, False)
         status = "ready" if (e1 and e2) else "pending"
         insert_rows.append(
             (
                 tournament_id, career_id, mode, n["section"], n["round_num"], n["match_order"],
-                n["label"], n["best_of"], e1, e2, p1a, p1b, p2a, p2b, status, int(u1 or u2),
+                n["label"], n["best_of"], e1, e2, p1a, p1b, p1c, p2a, p2b, p2c, status, int(u1 or u2),
             )
         )
 
@@ -277,9 +285,9 @@ def generate_bracket(
         """
         INSERT INTO series (
             tournament_id, career_id, mode, bracket_section, round_num, match_order,
-            round_label, best_of, entry1_id, entry2_id, p1_a_id, p1_b_id, p2_a_id, p2_b_id,
+            round_label, best_of, entry1_id, entry2_id, p1_a_id, p1_b_id, p1_c_id, p2_a_id, p2_b_id, p2_c_id,
             status, involves_user
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         insert_rows,
     )
@@ -314,16 +322,16 @@ def generate_bracket(
 def _assign_entry_to_series(
     conn: sqlite3.Connection, series_id: int, slot: int, entry_id: int, entry_map: dict
 ) -> None:
-    pa, pb, has_user = entry_map.get(entry_id, (None, None, False))
+    pa, pb, pc, has_user = entry_map.get(entry_id, (None, None, None, False))
     if slot == 1:
         conn.execute(
-            "UPDATE series SET entry1_id = ?, p1_a_id = ?, p1_b_id = ?, involves_user = MAX(involves_user, ?) WHERE id = ?",
-            (entry_id, pa, pb, int(has_user), series_id),
+            "UPDATE series SET entry1_id = ?, p1_a_id = ?, p1_b_id = ?, p1_c_id = ?, involves_user = MAX(involves_user, ?) WHERE id = ?",
+            (entry_id, pa, pb, pc, int(has_user), series_id),
         )
     else:
         conn.execute(
-            "UPDATE series SET entry2_id = ?, p2_a_id = ?, p2_b_id = ?, involves_user = MAX(involves_user, ?) WHERE id = ?",
-            (entry_id, pa, pb, int(has_user), series_id),
+            "UPDATE series SET entry2_id = ?, p2_a_id = ?, p2_b_id = ?, p2_c_id = ?, involves_user = MAX(involves_user, ?) WHERE id = ?",
+            (entry_id, pa, pb, pc, int(has_user), series_id),
         )
     row = conn.execute("SELECT entry1_id, entry2_id, status FROM series WHERE id = ?", (series_id,)).fetchone()
     if row and row["entry1_id"] and row["entry2_id"] and row["status"] == "pending":
@@ -351,6 +359,8 @@ def record_game_and_advance(
     source: str = "simulated",
     replay_file: Optional[str] = None,
     screenshot_file: Optional[str] = None,
+    p1_c_legend: Optional[str] = None,
+    p2_c_legend: Optional[str] = None,
 ) -> dict:
     s = conn.execute("SELECT * FROM series WHERE id = ?", (series_id,)).fetchone()
     if not s:
@@ -368,14 +378,14 @@ def record_game_and_advance(
         """
         INSERT INTO games (
             series_id, game_number, map_name, winner_side, stocks_remaining,
-            duration_seconds, p1_a_legend, p1_b_legend, p2_a_legend, p2_b_legend,
+            duration_seconds, p1_a_legend, p1_b_legend, p1_c_legend, p2_a_legend, p2_b_legend, p2_c_legend,
             user_damage_dealt, user_damage_taken, user_kos, user_falls,
             user_suicides, opp_damage_dealt, player_stats_json, source, replay_file, screenshot_file, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             series_id, game_number, map_name, winner_side, stocks_remaining,
-            duration_seconds, p1_a_legend, p1_b_legend, p2_a_legend, p2_b_legend,
+            duration_seconds, p1_a_legend, p1_b_legend, p1_c_legend, p2_a_legend, p2_b_legend, p2_c_legend,
             user_damage_dealt, user_damage_taken, user_kos, user_falls,
             user_suicides, opp_damage_dealt, stats_json, source, replay_file, screenshot_file, now,
         ),
@@ -405,7 +415,11 @@ def record_game_and_advance(
     legend_xp_res = None
     stat_gains_res = None
     rematch_offered_by_ai = False
+    duo_missions_completed: list[dict] = []
     is_ranked = s["tournament_id"] is None
+
+    p1c_id = s["p1_c_id"] if "p1_c_id" in s.keys() else None
+    p2c_id = s["p2_c_id"] if "p2_c_id" in s.keys() else None
 
     user_id = None
     user_side = None
@@ -413,49 +427,45 @@ def record_game_and_advance(
         c_row = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (s["career_id"],)).fetchone()
         if c_row:
             user_id = c_row["user_player_id"]
-            user_side = 1 if (s["p1_a_id"] == user_id or s["p1_b_id"] == user_id) else 2
+            user_side = 1 if user_id in (s["p1_a_id"], s["p1_b_id"], p1c_id) else 2
             user_won_game = winner_side == user_side
 
-            # Count EVERY individual game played in Ranked (fixes MD3 counting as only 1 match!)
+            # Count EVERY individual game played in Ranked
             if is_ranked:
                 conn.execute(
                     "UPDATE careers SET ranked_matches_this_week = ranked_matches_this_week + 1 WHERE id = ?",
                     (s["career_id"],),
                 )
 
-            # Determine the exact Legend played by the user in this game & award Legend XP
-            if s["p1_a_id"] == user_id:
-                u_leg = p1_a_legend
-            elif s["p1_b_id"] == user_id:
-                u_leg = p1_b_legend
-            elif s["p2_a_id"] == user_id:
-                u_leg = p2_a_legend
-            else:
-                u_leg = p2_b_legend
-
-            if not u_leg:
-                if s["mode"] == "2v2":
-                    ud = conn.execute(
-                        "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) LIMIT 1",
-                        (s["career_id"], user_id, user_id),
-                    ).fetchone()
-                    if ud:
-                        l1, l2 = resolve_duo_2v2_legends(conn, ud)
-                        u_leg = l1 if ud["player1_id"] == user_id else l2
-                if not u_leg:
-                    u_row = conn.execute("SELECT main_legend FROM players WHERE id = ?", (user_id,)).fetchone()
-                    u_leg = u_row["main_legend"] if u_row else "Bödvar"
-
-            leg_xp_gain = (120 if user_won_game else 65) if is_ranked else (180 if user_won_game else 95)
-            legend_xp_res = award_legend_xp(
-                conn=conn,
-                career_id=s["career_id"],
-                player_id=user_id,
-                legend_name=u_leg,
-                xp_gain=leg_xp_gain,
-                count_game=True,
-                won=user_won_game,
-            )
+            # Award Legend XP to ALL fighters in this match (user + every NPC partner & opponent!)
+            slot_entries = [
+                (1, s["p1_a_id"], p1_a_legend),
+                (1, s["p1_b_id"], p1_b_legend),
+                (1, p1c_id, p1_c_legend),
+                (2, s["p2_a_id"], p2_a_legend),
+                (2, s["p2_b_id"], p2_b_legend),
+                (2, p2c_id, p2_c_legend),
+            ]
+            for f_side, f_pid, f_leg in slot_entries:
+                if not f_pid:
+                    continue
+                f_won = winner_side == f_side
+                leg_used = f_leg
+                if not leg_used:
+                    f_row = conn.execute("SELECT main_legend FROM players WHERE id = ?", (f_pid,)).fetchone()
+                    leg_used = f_row["main_legend"] if f_row else "Bödvar"
+                xp_amt = (120 if f_won else 65) if is_ranked else (180 if f_won else 95)
+                res_xp = award_legend_xp(
+                    conn=conn,
+                    career_id=s["career_id"],
+                    player_id=f_pid,
+                    legend_name=leg_used,
+                    xp_gain=xp_amt,
+                    count_game=True,
+                    won=f_won,
+                )
+                if f_pid == user_id:
+                    legend_xp_res = res_xp
 
     if series_completed and series_winner:
         career = conn.execute("SELECT season, week, career_date, ranked_matches_this_week FROM careers WHERE id = ?", (s["career_id"],)).fetchone()
@@ -472,8 +482,8 @@ def record_game_and_advance(
             series_id=series_id,
             mode=s["mode"],
             winner_side=series_winner,
-            p1_ids=[s["p1_a_id"], s["p1_b_id"]],
-            p2_ids=[s["p2_a_id"], s["p2_b_id"]],
+            p1_ids=[s["p1_a_id"], s["p1_b_id"], p1c_id],
+            p2_ids=[s["p2_a_id"], s["p2_b_id"], p2c_id],
             score1=new_s1,
             score2=new_s2,
             tier=tier,
@@ -494,14 +504,14 @@ def record_game_and_advance(
             games_n = new_s1 + new_s2
             if is_ranked:
                 base_xp = (14.0 if user_won_series else 8.0) * (0.75 + 0.25 * games_n)
-                if s["mode"] == "2v2":
+                if s["mode"] in ("2v2", "3v3"):
                     xp_map = {"teamplay": round(base_xp * 1.15, 1), "neutral": round(base_xp * 0.85, 1)}
                 else:
                     picks = random.sample(["neutral", "punish", "edgeguard", "mental"], 2)
                     xp_map = {picks[0]: round(base_xp, 1), picks[1]: round(base_xp * 0.75, 1)}
             else:
                 base_xp = (40.0 if user_won_series else 24.0) * (1.15 if s["best_of"] >= 5 else 1.0)
-                if s["mode"] == "2v2":
+                if s["mode"] in ("2v2", "3v3"):
                     xp_map = {
                         "teamplay": round(base_xp * 1.1, 1),
                         "neutral": round(base_xp * 0.85, 1),
@@ -516,7 +526,7 @@ def record_game_and_advance(
                     }
             stat_gains_res = award_player_stat_xp(conn, user_id, xp_map)
 
-            # 2v2 Per-Comp Synergy grows every match played with that specific Legend pair!
+            # 2v2 Per-Comp Synergy + Official Camp Duo Interactions Mission Progress!
             if s["mode"] == "2v2":
                 ua, ub = (s["p1_a_id"], s["p1_b_id"]) if user_side == 1 else (s["p2_a_id"], s["p2_b_id"])
                 ud = (
@@ -535,6 +545,11 @@ def record_game_and_advance(
                 if ud:
                     l1, l2 = resolve_duo_2v2_legends(conn, ud)
                     bump_comp_synergy_after_match(conn, s["career_id"], ud["id"], l1, l2, won=user_won_series)
+                    # Advance any active Official Camp Duo mission (e.g. "Jogue partidas com {{Duo}} 0/3")!
+                    from app.engine.duo_interactions import advance_duo_mission_progress
+                    duo_missions_completed = advance_duo_mission_progress(
+                        conn, s["career_id"], ud["id"], games_added=games_n
+                    )
                     # Track Ranked 2v2 games if user's duo is currently in an ORG Duo Trial!
                     if is_ranked:
                         tr_row = conn.execute(
@@ -585,6 +600,7 @@ def record_game_and_advance(
         "player_stats": player_stats,
         "legend_xp": legend_xp_res,
         "stat_gains": stat_gains_res,
+        "duo_missions_completed": duo_missions_completed,
         "rematch_offered_by_ai": rematch_offered_by_ai,
         "tournament_completed": tournament_completed,
         "bracket_reset_triggered": bracket_reset_triggered,
@@ -699,19 +715,21 @@ def _finalize_tournament(
         return 0.0
 
     entry_updates = []
-    pts_col = "circuit_points_1v1" if t_row["mode"] == "1v1" else "circuit_points_2v2"
+    pts_col = "circuit_points_1v1" if t_row["mode"] == "1v1" else ("circuit_points_3v3" if t_row["mode"] == "3v3" else "circuit_points_2v2")
     pr_rec_col = "pr_recent_1v1" if t_row["mode"] == "1v1" else "pr_recent_2v2"
-    title_col = "titles_1v1" if t_row["mode"] == "1v1" else "titles_2v2"
+    title_col = "titles_1v1" if t_row["mode"] == "1v1" else ("titles_3v3" if t_row["mode"] == "3v3" else "titles_2v2")
     major_badge_col = None
     if t_row["tier"] == "bcx":
-        major_badge_col = "bcx_titles_1v1" if t_row["mode"] == "1v1" else "bcx_titles_2v2"
+        major_badge_col = "bcx_titles_1v1" if t_row["mode"] == "1v1" else ("bcx_titles_2v2" if t_row["mode"] == "2v2" else None)
     elif t_row["tier"] == "lan":
-        major_badge_col = "midseason_titles_1v1" if t_row["mode"] == "1v1" else "midseason_titles_2v2"
+        major_badge_col = "midseason_titles_1v1" if t_row["mode"] == "1v1" else ("midseason_titles_2v2" if t_row["mode"] == "2v2" else None)
     from app.engine.world_sim import TIER_PR_WEIGHT, recalculate_world_pr
     pr_tier_mult = TIER_PR_WEIGHT.get(t_row["tier"], 0.85)
     player_updates = []
     major_winner_pids: list[int] = []
     duo_updates = []
+    trio_updates = []
+    user_2v2_camp_placement: Optional[int] = None
     champion_name = ""
 
     # Check if user owns an ORG so prize cuts from signed NPC roster members flow back into treasury!
@@ -739,8 +757,8 @@ def _finalize_tournament(
         if pl == 1:
             champion_name = e["entry_name"]
 
-        pa, pb, has_user = entry_map.get(e["id"], (None, None, False))
-        pids = [x for x in (pa, pb) if x is not None]
+        pa, pb, pc, has_user = entry_map.get(e["id"], (None, None, None, False))
+        pids = [x for x in (pa, pb, pc) if x is not None]
         per_player_prize = round(prize / max(1, len(pids)), 2)
 
         pr_add = round(pts * pr_tier_mult, 1)
@@ -753,8 +771,12 @@ def _finalize_tournament(
 
         if e["duo_id"] and pts > 0:
             duo_updates.append((pts, pr_add, e["duo_id"]))
+        if "trio_id" in e.keys() and e["trio_id"] and pts > 0:
+            trio_updates.append((pts, pr_add, e["trio_id"]))
 
         if has_user:
+            if t_row["mode"] == "2v2":
+                user_2v2_camp_placement = pl
             net_prize = round(per_player_prize * (1.0 - prize_cut / 100.0), 2)
             bonus = podium_bonus_total if pl <= 3 else 0.0
             rep_gain = {1: 16, 2: 11, 3: 8, 4: 6, 5: 4, 7: 3, 9: 2}.get(pl, 1)
@@ -776,11 +798,17 @@ def _finalize_tournament(
 
             if pl <= 3:
                 partner_name = None
-                if t_row["mode"] == "2v2":
-                    other_id = pb if pa == user_id else pa
-                    if other_id:
-                        prow = conn.execute("SELECT name FROM players WHERE id = ?", (other_id,)).fetchone()
-                        partner_name = prow["name"] if prow else None
+                if t_row["mode"] in ("2v2", "3v3"):
+                    others = [x for x in (pa, pb, pc) if x is not None and x != user_id]
+                    if others:
+                        p_names = [
+                            r["name"]
+                            for r in conn.execute(
+                                f"SELECT name FROM players WHERE id IN ({','.join('?' * len(others))})",
+                                others,
+                            ).fetchall()
+                        ]
+                        partner_name = " & ".join(p_names) if p_names else None
                 ev_dt = t_row["event_date"] or career["career_date"]
                 conn.execute(
                     """
@@ -812,11 +840,22 @@ def _finalize_tournament(
             "UPDATE duos SET circuit_points = circuit_points + ?, pr_recent = pr_recent + ? WHERE id = ?",
             duo_updates,
         )
+    if trio_updates:
+        conn.executemany(
+            "UPDATE trios SET circuit_points = circuit_points + ?, pr_recent = pr_recent + ? WHERE id = ?",
+            trio_updates,
+        )
 
     # Immediately refresh world PR scores so next tournament seeds reflect this result!
     recalculate_world_pr(conn, t_row["career_id"])
 
     ev_dt = t_row["event_date"] or career["career_date"]
+    # Trigger Official Camp Duo post-tournament interaction (celebrate title, happy Top 8, or angry if avg OVR >= 90!)
+    if t_row["mode"] == "2v2" and user_2v2_camp_placement is not None:
+        from app.engine.duo_interactions import trigger_post_camp_duo_interaction
+        trigger_post_camp_duo_interaction(
+            conn, t_row["career_id"], t_row["name"], user_2v2_camp_placement, ev_dt
+        )
     if user_org and org_prize_cut_earned > 0:
         conn.execute(
             "UPDATE careers SET cash = ROUND(cash + ?, 2), updated_at = ? WHERE id = ?",
@@ -886,8 +925,10 @@ def simulate_series_remaining(
             duration_seconds=sim.duration_seconds,
             p1_a_legend=sim.p1_a_legend,
             p1_b_legend=sim.p1_b_legend,
+            p1_c_legend=sim.p1_c_legend,
             p2_a_legend=sim.p2_a_legend,
             p2_b_legend=sim.p2_b_legend,
+            p2_c_legend=sim.p2_c_legend,
             user_damage_dealt=sim.user_damage_dealt,
             user_damage_taken=sim.user_damage_taken,
             user_kos=sim.user_kos,
@@ -920,11 +961,13 @@ def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> in
 
     # Load participating players' overall/form once into RAM
     all_pids: set[int] = set()
-    for pa, pb, _ in entry_map.values():
+    for pa, pb, pc, _ in entry_map.values():
         if pa:
             all_pids.add(pa)
         if pb:
             all_pids.add(pb)
+        if pc:
+            all_pids.add(pc)
 
     power_by_entry: dict[int, float] = {}
     if all_pids:
@@ -933,8 +976,15 @@ def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> in
             list(all_pids),
         ).fetchall()
         p_map = {r["id"]: r for r in p_rows}
-        for eid, (pa, pb, _) in entry_map.items():
-            if pa and pb and pa in p_map and pb in p_map:
+        for eid, (pa, pb, pc, _) in entry_map.items():
+            if pa and pb and pc and pa in p_map and pb in p_map and pc in p_map:
+                a, b, c = p_map[pa], p_map[pb], p_map[pc]
+                power_by_entry[eid] = (
+                    (a["overall"] + b["overall"] + c["overall"]) * (0.84 / 3.0)
+                    + (a["teamplay"] + b["teamplay"] + c["teamplay"]) * (0.16 / 3.0)
+                    + ((a["form"] + b["form"] + c["form"]) / 3.0 - 75.0) * 0.07
+                )
+            elif pa and pb and pa in p_map and pb in p_map:
                 a, b = p_map[pa], p_map[pb]
                 power_by_entry[eid] = (
                     (a["overall"] + b["overall"]) * 0.42
@@ -960,11 +1010,11 @@ def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> in
 
     def assign_mem(target_id: int, slot: int, eid: int) -> None:
         st = s_map[target_id]
-        pa, pb, has_u = entry_map.get(eid, (None, None, False))
+        pa, pb, pc, has_u = entry_map.get(eid, (None, None, None, False))
         if slot == 1:
-            st["entry1_id"], st["p1_a_id"], st["p1_b_id"] = eid, pa, pb
+            st["entry1_id"], st["p1_a_id"], st["p1_b_id"], st["p1_c_id"] = eid, pa, pb, pc
         else:
-            st["entry2_id"], st["p2_a_id"], st["p2_b_id"] = eid, pa, pb
+            st["entry2_id"], st["p2_a_id"], st["p2_b_id"], st["p2_c_id"] = eid, pa, pb, pc
         if has_u:
             st["involves_user"] = 1
         if st["entry1_id"] and st["entry2_id"] and st["status"] == "pending":
@@ -1028,15 +1078,15 @@ def auto_simulate_cpu_series(conn: sqlite3.Connection, tournament_id: int) -> in
         conn.executemany(
             """
             UPDATE series
-            SET entry1_id = ?, entry2_id = ?, p1_a_id = ?, p1_b_id = ?, p2_a_id = ?, p2_b_id = ?,
+            SET entry1_id = ?, entry2_id = ?, p1_a_id = ?, p1_b_id = ?, p1_c_id = ?, p2_a_id = ?, p2_b_id = ?, p2_c_id = ?,
                 score1 = ?, score2 = ?, winner_side = ?, status = ?, involves_user = ?, completed_at = ?
             WHERE id = ?
             """,
             [
                 (
                     s_map[sid]["entry1_id"], s_map[sid]["entry2_id"],
-                    s_map[sid]["p1_a_id"], s_map[sid]["p1_b_id"],
-                    s_map[sid]["p2_a_id"], s_map[sid]["p2_b_id"],
+                    s_map[sid]["p1_a_id"], s_map[sid]["p1_b_id"], s_map[sid].get("p1_c_id"),
+                    s_map[sid]["p2_a_id"], s_map[sid]["p2_b_id"], s_map[sid].get("p2_c_id"),
                     s_map[sid]["score1"], s_map[sid]["score2"],
                     s_map[sid]["winner_side"], s_map[sid]["status"],
                     s_map[sid]["involves_user"], s_map[sid]["completed_at"],

@@ -1721,6 +1721,274 @@ def test_v11_box_score_reset_spam_multi_duo_profiles_titles_friends_and_updater(
         assert kit is not None and kit["name"] == 'Kitsune>"<' and kit["potential"] == 84
 
 
+def test_v12_alpha_bugs_3v3_org_pr_mastery_rename_and_duo_interactions(isolated_db):
+    """Comprehensive v12 suite testing ALL 4 Alpha Tester Bug Fixes + ALL new v12 features:
+    1) Bug 1: Switching duos returns full nested partner.legend_portrait in /duos
+    2) Bug 2: Switching Camp Duo updates user_duo_status W-L cleanly (never stuck on old duo!)
+    3) Bug 3: Season Soft Reset zeroes User Peak ELO during MD10 and resets NPC Peak ELOs to new split baseline
+    4) Bug 4: Low Team ELO (1620) beating 2600+ opponents gains huge Team ELO (+30..+60) even when Individual ELO is 2900!
+    5) ORG PR Ranking (/rankings/orgs)
+    6) Legend Mastery Ranking (/rankings/mastery) + ALL NPCs earning Legend XP over time!
+    7) Full 3v3 Mode: Trio Hub, Ranked 3v3, Spam 3v3, Trios Ranking, 3v3 Padrão & 3v3 Crew Battle Camps!
+    8) Rename ORG Member (/org/rename-member) syncing players, duos & trios!
+    9) Official Camp Duo Interactions (train_md3 0/3->3/3, angry_camp ONLY if avg OVR >= 90, celebrate_title, request_new_comp, test_new_pick)!
+    """
+    from app.engine.duo_interactions import (
+        maybe_trigger_daily_duo_interaction,
+        trigger_post_camp_duo_interaction,
+    )
+    from app.engine.elo import apply_series_elo
+    from app.engine.season import launch_single_tournament
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "AlphaV12Pro",
+            "region": "BRZ",
+            "main_legend": "Hattori",
+            "archetype": "Speedster",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+    dash0 = client.get(f"/api/careers/{cid}/dashboard").json()
+    uid = dash0["user"]["id"]
+
+    # --- BUG 1 & BUG 2: Switching duos preserves nested partner & switches W-L cleanly ---
+    old_duo = dash0["active_duo"]
+    assert old_duo is not None
+    old_pid = old_duo["partner"]["id"]
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE duos SET wins = 45, losses = 12, elo_2v2 = 2350, md10_completed = 1 WHERE id = ?", (old_duo["id"],))
+        cand_row = conn.execute(
+            """
+            SELECT id, name FROM players
+            WHERE career_id = ? AND is_user = 0 AND id != ? AND region = 'BRZ' AND overall BETWEEN 65 AND 80
+            ORDER BY ABS(overall - 74) ASC LIMIT 1
+            """,
+            (cid, old_pid),
+        ).fetchone()
+        new_pid = cand_row["id"]
+
+    inv_new = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": new_pid, "role": "camp"}).json()
+    assert inv_new["accepted"] is True
+
+    duo_hub = client.get(f"/api/careers/{cid}/duos").json()
+    assert len(duo_hub["user_duos"]) >= 2
+    for ud in duo_hub["user_duos"]:
+        assert ud["partner"] is not None
+        assert ud["partner"]["legend_portrait"].startswith("/assets/")
+    rk_2v2 = client.get(f"/api/careers/{cid}/rankings").json()
+    # Bug 2 check: user_duo_status MUST reflect the NEW Camp Duo (0-0), NOT the old duo (45-12)!
+    assert rk_2v2["user_duo_status"]["wins"] == 0 and rk_2v2["user_duo_status"]["losses"] == 0
+
+    # --- BUG 4: Low 2v2 Team ELO (1620) vs High Opponents (2650) with User Ind ELO 2900 -> HUGE Team Gain! ---
+    with db_mod.get_conn() as conn:
+        new_duo_row = conn.execute(
+            "SELECT * FROM duos WHERE career_id = ? AND is_camp_duo = 1 AND (player1_id = ? OR player2_id = ?) LIMIT 1",
+            (cid, uid, uid),
+        ).fetchone()
+        conn.execute("UPDATE players SET elo_2v2_individual = 2920 WHERE id = ?", (uid,))
+        conn.execute("UPDATE players SET elo_2v2_individual = 2400 WHERE id = ?", (new_pid,))
+        conn.execute(
+            "UPDATE duos SET elo_2v2 = 1620, peak_elo_2v2 = 1620, md10_games = 10, md10_completed = 1 WHERE id = ?",
+            (new_duo_row["id"],),
+        )
+        opp_duo = conn.execute(
+            "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND player1_id != ? AND player2_id != ? ORDER BY elo_2v2 DESC LIMIT 1",
+            (cid, uid, uid),
+        ).fetchone()
+        conn.execute("UPDATE duos SET elo_2v2 = 2650 WHERE id = ?", (opp_duo["id"],))
+        conn.execute("UPDATE players SET elo_2v2_individual = 2650 WHERE id IN (?, ?)", (opp_duo["player1_id"], opp_duo["player2_id"]))
+        sid_test = conn.execute(
+            """
+            INSERT INTO series (tournament_id, career_id, mode, bracket_section, round_num, match_order, round_label, best_of,
+                                p1_a_id, p1_b_id, p2_a_id, p2_b_id, status, involves_user)
+            VALUES (NULL, ?, '2v2', 'ranked', 1, 1, 'Ranked 2v2', 1, ?, ?, ?, ?, 'ready', 1)
+            """,
+            (cid, uid, new_pid, opp_duo["player1_id"], opp_duo["player2_id"]),
+        ).lastrowid
+        win_res = apply_series_elo(
+            conn, cid, sid_test, "2v2", 1, [uid, new_pid], [opp_duo["player1_id"], opp_duo["player2_id"]],
+            1, 0, "ranked", 1, 1, best_of=1,
+        )
+        assert win_res["elo_delta_user"] >= 35, f"Expected big catch-up gain for 1620 beating 2650, got {win_res['elo_delta_user']}"
+
+        # And losing to 2650 at ~1670 Team ELO should barely drop (NOT -19!)
+        sid_loss = conn.execute(
+            """
+            INSERT INTO series (tournament_id, career_id, mode, bracket_section, round_num, match_order, round_label, best_of,
+                                p1_a_id, p1_b_id, p2_a_id, p2_b_id, status, involves_user)
+            VALUES (NULL, ?, '2v2', 'ranked', 1, 1, 'Ranked 2v2', 1, ?, ?, ?, ?, 'ready', 1)
+            """,
+            (cid, uid, new_pid, opp_duo["player1_id"], opp_duo["player2_id"]),
+        ).lastrowid
+        loss_res = apply_series_elo(
+            conn, cid, sid_loss, "2v2", 2, [uid, new_pid], [opp_duo["player1_id"], opp_duo["player2_id"]],
+            0, 1, "ranked", 1, 1, best_of=1,
+        )
+        assert loss_res["elo_delta_user"] >= -8, f"Expected tiny loss for 1670 losing to 2650, got {loss_res['elo_delta_user']}"
+
+    # --- BUG 3: Season Soft Reset clears Peak ELO cleanly (0 for user in MD10, reset for NPCs!) ---
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE players SET elo_1v1 = 2900, peak_elo_1v1 = 3012 WHERE id = ?", (uid,))
+        conn.execute("UPDATE careers SET career_date = '2026-06-15', last_ranked_reset_key = NULL WHERE id = ?", (cid,))
+    adv_rst = client.post(f"/api/careers/{cid}/advance-day", json={"days": 1})
+    assert adv_rst.status_code == 200
+    assert adv_rst.json()["ranked_reset"] is not None
+    dash_rst = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_rst["user"]["peak_elo_1v1"] == 0, "Peak ELO must reset to 0 during MD10 after Split Reset!"
+    with db_mod.get_conn() as conn:
+        high_npc = conn.execute(
+            "SELECT elo_1v1, peak_elo_1v1 FROM players WHERE career_id = ? AND is_user = 0 ORDER BY elo_1v1 DESC LIMIT 1",
+            (cid,),
+        ).fetchone()
+        assert high_npc["peak_elo_1v1"] <= high_npc["elo_1v1"] + 150  # Reset cleanly from ~3000 -> ~1800
+
+    # --- FEATURE 5: ORG PR Ranking (/rankings/orgs) ---
+    org_rk = client.get(f"/api/careers/{cid}/rankings/orgs").json()
+    assert org_rk["total"] >= 10
+    prs = [o["total_pr"] for o in org_rk["orgs"]]
+    assert prs == sorted(prs, reverse=True)
+    assert len(org_rk["orgs"][0]["top_members"]) >= 1
+
+    # --- FEATURE 6: Legend Mastery Ranking + Global NPC Legend XP growth ---
+    mast_all = client.get(f"/api/careers/{cid}/rankings/mastery", params={"page_size": 25}).json()
+    assert mast_all["total"] >= 44000
+    assert len(mast_all["all_legends"]) >= 60
+    assert mast_all["entries"][0]["level"] >= 90
+    mast_mordex = client.get(f"/api/careers/{cid}/rankings/mastery", params={"legend": "Mordex"}).json()
+    assert all(e["legend_name"] == "Mordex" for e in mast_mordex["entries"])
+
+    with db_mod.get_conn() as conn:
+        xp_sum_before = conn.execute(
+            "SELECT SUM(COALESCE(main_legend_xp, 0)) FROM players WHERE career_id = ? AND is_user = 0",
+            (cid,),
+        ).fetchone()[0]
+    # Advance 1 Monday (full weekly tick) -> NPCs play Ranked and gain Legend XP globally!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET career_date = '2026-06-21' WHERE id = ?", (cid,))
+    assert client.post(f"/api/careers/{cid}/advance-day", json={"days": 1}).status_code == 200
+    with db_mod.get_conn() as conn:
+        xp_sum_after = conn.execute(
+            "SELECT SUM(COALESCE(main_legend_xp, 0)) FROM players WHERE career_id = ? AND is_user = 0",
+            (cid,),
+        ).fetchone()[0]
+    assert xp_sum_after > xp_sum_before, "NPCs must gain Legend XP as they play!"
+
+    # --- FEATURE 7: Full 3v3 Mode (Trio Hub, Ranked 3v3, Spam 3v3, 3v3 Ranking, 3v3 Padrão & 3v3 Crew Battle!) ---
+    thub = client.get(f"/api/careers/{cid}/trios").json()
+    assert thub["active_trio"] is not None
+    assert len(thub["active_trio"]["partners"]) == 2
+    assert client.post(f"/api/careers/{cid}/trios/legend", json={"slot": "user", "legend_name": "Ada"}).status_code == 200
+    assert client.post(f"/api/careers/{cid}/trios/train-comp").status_code == 200
+
+    # Ranked 3v3 single match + 6-player Box Score!
+    rk3 = client.post(f"/api/careers/{cid}/ranked", json={"mode": "3v3", "best_of": 1})
+    assert rk3.status_code == 200
+    sid_3v3 = rk3.json()["series_id"]
+    b3_pre = client.get(f"/api/careers/{cid}/series/{sid_3v3}").json()
+    assert len(b3_pre["side1"]["players"]) == 3 and len(b3_pre["side2"]["players"]) == 3
+    assert client.post(f"/api/careers/{cid}/series/{sid_3v3}/simulate-all").status_code == 200
+    b3_post = client.get(f"/api/careers/{cid}/series/{sid_3v3}").json()
+    assert b3_post["series"]["status"] == "completed"
+    assert len(b3_post["series_box_score"]) == 6
+
+    # Spammar Ranked 3v3!
+    sp3 = client.post(f"/api/careers/{cid}/ranked/spam", json={"mode": "3v3", "count": 4})
+    assert sp3.status_code == 200
+    assert sp3.json()["games_played"] == 4 and sp3.json()["mode"] == "3v3"
+
+    # 3v3 Trios Ranking!
+    trk = client.get(f"/api/careers/{cid}/rankings/trios").json()
+    assert trk["total"] >= 100 and len(trk["trios"][0]["players"]) == 3
+
+    # Launch BOTH 3v3 Padrão (Eternal Sports Triples 3v3) AND 3v3 Crew Battle!
+    with db_mod.get_conn() as conn:
+        tid_triples = launch_single_tournament(conn, cid, mode="3v3", include_user=True, event_date="2026-03-28", event_key="triples_26")
+        tid_crews = launch_single_tournament(conn, cid, mode="3v3", include_user=True, event_date="2026-08-29", event_key="crews_26")
+        assert tid_triples is not None and tid_crews is not None
+        t_trip = conn.execute("SELECT mode, game_mode_variant FROM tournaments WHERE id = ?", (tid_triples,)).fetchone()
+        t_crew = conn.execute("SELECT mode, game_mode_variant FROM tournaments WHERE id = ?", (tid_crews,)).fetchone()
+        assert t_trip["mode"] == "3v3" and t_trip["game_mode_variant"] == "triples"
+        assert t_crew["mode"] == "3v3" and t_crew["game_mode_variant"] == "crew_battle"
+        crew_u_series = conn.execute(
+            "SELECT id, p1_a_id, p1_b_id, p1_c_id, p2_a_id, p2_b_id, p2_c_id FROM series WHERE tournament_id = ? AND involves_user = 1 LIMIT 1",
+            (tid_crews,),
+        ).fetchone()
+        assert crew_u_series is not None
+        assert all(crew_u_series[c] is not None for c in ("p1_a_id", "p1_b_id", "p1_c_id", "p2_a_id", "p2_b_id", "p2_c_id"))
+
+    # --- FEATURE 8: Rename ORG Member (strip old clan TAG & sync duos/trios!) ---
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE careers SET cash = 250000 WHERE id = ?", (cid,))
+        conn.execute("UPDATE players SET name = 'OLDTAG | StrippedPro' WHERE id = ?", (new_pid,))
+    assert client.post(
+        f"/api/careers/{cid}/org/create",
+        json={"name": "Valhalla V12", "tag": "V12", "color_hex": "#38b6ff", "region": "BRZ"},
+    ).status_code == 200
+    sign_res = client.post(
+        f"/api/careers/{cid}/org/sign",
+        json={"target_player_id": new_pid, "prize_cut_pct": 15, "weeks_total": 16},
+    )
+    assert sign_res.status_code == 200
+    ren_res = client.patch(
+        f"/api/careers/{cid}/org/rename-member",
+        json={"target_player_id": new_pid, "new_name": "StrippedPro"},
+    )
+    assert ren_res.status_code == 200
+    assert ren_res.json()["new_name"] == "StrippedPro"
+    assert "V12 | StrippedPro" in ren_res.json()["tagged_name"]
+    with db_mod.get_conn() as conn:
+        d_chk = conn.execute(
+            "SELECT team_name FROM duos WHERE career_id = ? AND is_camp_duo = 1 AND (player1_id = ? OR player2_id = ?) LIMIT 1",
+            (cid, new_pid, new_pid),
+        ).fetchone()
+        assert "StrippedPro" in d_chk["team_name"] and "OLDTAG" not in d_chk["team_name"]
+
+    # --- FEATURE 9: Official Camp Duo Interactions (MD3 0/3 -> 3/3, Angry ONLY if avg OVR >= 90, Title, New Comp!) ---
+    with db_mod.get_conn() as conn:
+        # Reset daily ranked count so we can play 3 games!
+        conn.execute("UPDATE careers SET ranked_matches_this_week = 0 WHERE id = ?", (cid,))
+        # 9a. Angry camp must NOT trigger when Duo avg OVR < 90!
+        conn.execute("UPDATE players SET overall = 82 WHERE id IN (?, ?)", (uid, new_pid))
+        no_angry = trigger_post_camp_duo_interaction(conn, cid, "Test Camp", placement=33, iso_date="2026-06-22")
+        assert no_angry is None
+        # 9b. Angry camp MUST trigger when Duo avg OVR >= 90 and poor placement!
+        conn.execute("UPDATE players SET overall = 92 WHERE id IN (?, ?)", (uid, new_pid))
+        angry_ev = trigger_post_camp_duo_interaction(conn, cid, "Summer Championship", placement=17, iso_date="2026-06-22")
+        assert angry_ev is not None and angry_ev["interaction_type"] == "angry_camp" and angry_ev["mood"] == "angry"
+        # 9c. Celebrate Title on #1!
+        title_ev = trigger_post_camp_duo_interaction(conn, cid, "BCX 2026", placement=1, iso_date="2026-06-22")
+        assert title_ev is not None and title_ev["interaction_type"] == "celebrate_title"
+        # 9d. Train MD3 (0/3) -> accept -> play 3 Ranked 2v2 games with Official Camp Duo -> completes 3/3!
+        md3_ev = maybe_trigger_daily_duo_interaction(conn, cid, "2026-06-23", force_type="train_md3")
+        assert md3_ev is not None and md3_ev["progress_target"] == 3
+
+    resp_md3 = client.post(
+        f"/api/careers/{cid}/duos/interactions/{md3_ev['id']}/respond",
+        json={"choice": "accept"},
+    )
+    assert resp_md3.status_code == 200 and resp_md3.json()["status"] == "active"
+
+    # Spam 3 Ranked 2v2 games with Official Camp Duo -> mission advances 0/3 -> 3/3 and completes!
+    sp_duo = client.post(f"/api/careers/{cid}/ranked/spam", json={"mode": "2v2", "partner_id": new_pid, "count": 3})
+    assert sp_duo.status_code == 200
+    inter_after = client.get(f"/api/careers/{cid}/duos/interactions").json()
+    done_md3 = next((x for x in inter_after["history"] if x["id"] == md3_ev["id"]), None)
+    assert done_md3 is not None and done_md3["status"] == "completed" and done_md3["progress_current"] == 3
+
+    # 9e. Respond to Celebrate Title!
+    resp_cel = client.post(
+        f"/api/careers/{cid}/duos/interactions/{title_ev['id']}/respond",
+        json={"choice": "celebrate"},
+    )
+    assert resp_cel.status_code == 200 and resp_cel.json()["status"] == "completed"
+
+
+
 
 
 

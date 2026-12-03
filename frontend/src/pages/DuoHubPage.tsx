@@ -13,6 +13,7 @@ import {
   Users,
 } from "lucide-react";
 import { api } from "../api/client";
+import { DuoInteractionsPanel } from "../components/DuoInteractionsPanel";
 import { BotDiffBadge, LegendAvatar, OvrBadge, Panel, PlayerNameTag, StatBar } from "../components/UiKit";
 import type { CompSynergyInfo, MetaData, Player, WeaponTierGroup } from "../types";
 
@@ -20,17 +21,20 @@ export function DuoHubPage({
   careerId,
   meta,
   onOpenProfile,
+  onNavigate,
   onReloadDashboard,
   onNotify,
 }: {
   careerId: number;
   meta: MetaData;
   onOpenProfile?: (playerId: number) => void;
+  onNavigate?: (tab: string) => void;
   onReloadDashboard: () => Promise<void>;
   onNotify: (msg: string, kind?: "ok" | "err") => void;
 }) {
   const [activeDuo, setActiveDuo] = useState<any>(null);
   const [userDuos, setUserDuos] = useState<any[]>([]);
+  const [duoInteractions, setDuoInteractions] = useState<any>(null);
   const [weaponTierlist, setWeaponTierlist] = useState<WeaponTierGroup[]>([]);
   const [metaPatchLabel, setMetaPatchLabel] = useState<string>("Meta Oficial 2026 (Brawlchemist)");
   const [brawlchemistAt, setBrawlchemistAt] = useState<string | null>(null);
@@ -58,6 +62,7 @@ export function DuoHubPage({
       });
       setActiveDuo(res.active_duo);
       setUserDuos(res.user_duos || []);
+      setDuoInteractions(res.duo_interactions || null);
       setCandidates(res.candidates);
       setWeaponTierlist(res.weapon_tierlist || []);
       if (res.meta_patch_label) setMetaPatchLabel(res.meta_patch_label);
@@ -206,6 +211,19 @@ export function DuoHubPage({
         </p>
       </div>
 
+      {/* Official Camp Duo Live Interactions & Missions (MD3 0/3, Angry/Happy Camp, Title Celebration, New Comp, Test Pick!) */}
+      {activeDuo && (
+        <DuoInteractionsPanel
+          careerId={careerId}
+          interactionsData={duoInteractions}
+          onResponded={async () => {
+            await Promise.all([load(), onReloadDashboard()]);
+          }}
+          onNotify={onNotify}
+          onNavigate={onNavigate}
+        />
+      )}
+
       {/* Active Duo Overview */}
       <Panel
         title="Sua Dupla 2v2 Atual"
@@ -347,7 +365,12 @@ export function DuoHubPage({
                   Todas as suas Duplas 2v2 com ELO Separado ({userDuos.length})
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                  {userDuos.map((ud) => (
+                  {userDuos.map((ud) => {
+                    const pid = ud.partner?.id ?? ud.partner_id;
+                    const pPortrait = ud.partner?.legend_portrait ?? ud.partner_portrait;
+                    const pLegend = ud.partner?.main_legend ?? "Legend";
+                    const pName = ud.partner?.tagged_name || ud.partner?.name || ud.partner_name || ud.team_name;
+                    return (
                     <div
                       key={ud.id}
                       className={`rounded-lg border p-2.5 flex items-center justify-between gap-2 text-xs ${
@@ -358,13 +381,13 @@ export function DuoHubPage({
                     >
                       <button
                         type="button"
-                        onClick={() => onOpenProfile?.(ud.partner.id)}
+                        onClick={() => pid && onOpenProfile?.(pid)}
                         className="flex items-center gap-2 min-w-0 text-left group cursor-pointer"
                       >
-                        <LegendAvatar src={ud.partner.legend_portrait} name={ud.partner.main_legend} size="xs" />
+                        <LegendAvatar src={pPortrait} name={pLegend} size="xs" />
                         <div className="min-w-0">
                           <div className="text-white group-hover:text-[#ffd700] truncate font-bold">
-                            {ud.partner.tagged_name || ud.partner.name}
+                            {pName}
                           </div>
                           <div className="text-[10px] text-[#8fa9c2] font-num">
                             {ud.is_camp_duo ? "Duo de Camps" : "Parceiro Ranked"} • Quím {ud.chemistry} • {ud.wins}V-{ud.losses}D
@@ -375,11 +398,11 @@ export function DuoHubPage({
                         <div className="text-sm text-[#ffd700] font-bold">
                           {ud.md10_completed ? ud.elo_2v2 : `MD10 ${ud.md10_games}/10`}
                         </div>
-                        {!ud.is_camp_duo && (
+                        {!ud.is_camp_duo && pid && (
                           <button
                             type="button"
-                            disabled={invitingId === ud.partner.id}
-                            onClick={() => handleInvite(ud.partner.id, "camp")}
+                            disabled={invitingId === pid}
+                            onClick={() => handleInvite(pid, "camp")}
                             className="text-[10px] text-[#7ae4e7] hover:underline cursor-pointer"
                           >
                             Promover p/ Camps
@@ -387,7 +410,8 @@ export function DuoHubPage({
                         )}
                       </div>
                     </div>
-                  ))}
+                  );
+                  })}
                 </div>
               </div>
             )}

@@ -94,6 +94,20 @@ MIGRATIONS = [
     ("duos", "is_camp_duo", "ALTER TABLE duos ADD COLUMN is_camp_duo INTEGER NOT NULL DEFAULT 1"),
     ("series", "post_match_2v2_ind_json", "ALTER TABLE series ADD COLUMN post_match_2v2_ind_json TEXT DEFAULT NULL"),
     ("games", "player_stats_json", "ALTER TABLE games ADD COLUMN player_stats_json TEXT DEFAULT NULL"),
+    ("players", "elo_3v3", "ALTER TABLE players ADD COLUMN elo_3v3 INTEGER NOT NULL DEFAULT 1500"),
+    ("players", "peak_elo_3v3", "ALTER TABLE players ADD COLUMN peak_elo_3v3 INTEGER NOT NULL DEFAULT 1500"),
+    ("players", "wins_3v3", "ALTER TABLE players ADD COLUMN wins_3v3 INTEGER NOT NULL DEFAULT 0"),
+    ("players", "losses_3v3", "ALTER TABLE players ADD COLUMN losses_3v3 INTEGER NOT NULL DEFAULT 0"),
+    ("players", "titles_3v3", "ALTER TABLE players ADD COLUMN titles_3v3 INTEGER NOT NULL DEFAULT 0"),
+    ("players", "circuit_points_3v3", "ALTER TABLE players ADD COLUMN circuit_points_3v3 INTEGER NOT NULL DEFAULT 0"),
+    ("players", "pr_score_3v3", "ALTER TABLE players ADD COLUMN pr_score_3v3 REAL NOT NULL DEFAULT 0.0"),
+    ("players", "main_legend_xp", "ALTER TABLE players ADD COLUMN main_legend_xp INTEGER NOT NULL DEFAULT 0"),
+    ("tournament_entries", "trio_id", "ALTER TABLE tournament_entries ADD COLUMN trio_id INTEGER DEFAULT NULL"),
+    ("series", "p1_c_id", "ALTER TABLE series ADD COLUMN p1_c_id INTEGER DEFAULT NULL"),
+    ("series", "p2_c_id", "ALTER TABLE series ADD COLUMN p2_c_id INTEGER DEFAULT NULL"),
+    ("games", "p1_c_legend", "ALTER TABLE games ADD COLUMN p1_c_legend TEXT DEFAULT NULL"),
+    ("games", "p2_c_legend", "ALTER TABLE games ADD COLUMN p2_c_legend TEXT DEFAULT NULL"),
+    ("trios", "pr_recent", "ALTER TABLE trios ADD COLUMN pr_recent REAL NOT NULL DEFAULT 0.0"),
 ]
 
 
@@ -114,6 +128,7 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_players_bootcamp ON players(career_id, bootcamp_region, bootcamp_weeks_remaining);")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tournaments_series_key ON tournaments(career_id, series_key);")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tournaments_career_date ON tournaments(career_id, event_date);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_players_legend_xp ON players(career_id, main_legend, main_legend_xp DESC);")
 
     # Self-healing #1: fix duos.region for NPC duos created before the region column existed
     conn.execute(
@@ -340,6 +355,40 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                 (KITSUNE_NAME, cid),
             )
 
+            # Self-healing #10 (v12): Backfill main_legend_xp, elo_3v3, and NPC 3v3 Trios on existing saves!
+            if ("players", "main_legend_xp") in added_cols or conn.execute(
+                "SELECT COUNT(*) FROM players WHERE career_id = ? AND main_legend_xp = 0 AND main_legend_level > 1",
+                (cid,),
+            ).fetchone()[0] > 50:
+                conn.execute(
+                    """
+                    UPDATE players
+                    SET main_legend_xp = CASE
+                        WHEN main_legend_level <= 1 THEN 0
+                        ELSE CAST(ROUND(140.0 * POWER(main_legend_level - 1, 1.62)) AS INTEGER) + (ABS(id * 37) % 120)
+                    END
+                    WHERE career_id = ? AND main_legend_xp = 0 AND main_legend_level > 1
+                    """,
+                    (cid,),
+                )
+            if ("players", "elo_3v3") in added_cols or conn.execute(
+                "SELECT COUNT(*) FROM players WHERE career_id = ? AND elo_3v3 = 1500 AND elo_1v1 > 1800",
+                (cid,),
+            ).fetchone()[0] > 50:
+                conn.execute(
+                    """
+                    UPDATE players
+                    SET elo_3v3 = MAX(1150, MIN(3050, CAST(ROUND((elo_1v1 + elo_2v2) / 2.0) AS INTEGER))),
+                        peak_elo_3v3 = MAX(1150, MIN(3050, CAST(ROUND((peak_elo_1v1 + peak_elo_2v2) / 2.0) AS INTEGER)))
+                    WHERE career_id = ? AND is_user = 0
+                    """,
+                    (cid,),
+                )
+            has_trios = conn.execute("SELECT 1 FROM trios WHERE career_id = ? LIMIT 1", (cid,)).fetchone()
+            if not has_trios:
+                from app.engine.trios import seed_npc_trios_for_career
+                seed_npc_trios_for_career(conn, cid)
+
 
 def init_db(db_path: Optional[Path] = None) -> None:
     target = Path(db_path) if db_path is not None else DB_PATH
@@ -350,7 +399,7 @@ def init_db(db_path: Optional[Path] = None) -> None:
             chk = sqlite3.connect(str(target), timeout=10.0)
             p_cols = {r[1] for r in chk.execute("PRAGMA table_info(players)").fetchall()}
             chk.close()
-            if "elo_2v2_individual" not in p_cols or "equipped_title" not in p_cols:
+            if "elo_2v2_individual" not in p_cols or "equipped_title" not in p_cols or "elo_3v3" not in p_cols or "main_legend_xp" not in p_cols:
                 from app.updater import backup_save_database
                 from app.version import APP_VERSION
                 backup_save_database(reason=f"pre_v{APP_VERSION}")

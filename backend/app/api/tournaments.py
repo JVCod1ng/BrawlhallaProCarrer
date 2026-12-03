@@ -53,14 +53,16 @@ router = APIRouter(prefix="/api/careers/{career_id}", tags=["tournaments"])
 
 
 class RankedRequest(BaseModel):
-    mode: str = Field(default="1v1")  # "1v1" | "2v2"
+    mode: str = Field(default="1v1")  # "1v1" | "2v2" | "3v3"
     best_of: int = Field(default=1)   # 1 (single Ranked match) or 3 (Bo3 set)
     partner_id: Optional[int] = None
+    trio_id: Optional[int] = None
 
 
 class SpamRankedRequest(BaseModel):
-    mode: str = Field(default="1v1")  # "1v1" | "2v2"
+    mode: str = Field(default="1v1")  # "1v1" | "2v2" | "3v3"
     partner_id: Optional[int] = None
+    trio_id: Optional[int] = None
     count: Optional[int] = Field(default=None, ge=1, le=20)
 
 
@@ -80,8 +82,10 @@ class RecordGameRequest(BaseModel):
     duration_seconds: int = Field(default=180, ge=15, le=1200)
     p1_a_legend: Optional[str] = None
     p1_b_legend: Optional[str] = None
+    p1_c_legend: Optional[str] = None
     p2_a_legend: Optional[str] = None
     p2_b_legend: Optional[str] = None
+    p2_c_legend: Optional[str] = None
     user_damage_dealt: Optional[float] = None
     user_damage_taken: Optional[float] = None
     user_kos: Optional[int] = None
@@ -199,7 +203,11 @@ def get_tournament_bracket(
         val_1v1_ids = get_live_valhallan_player_ids(conn, career_id) if t["mode"] == "1v1" else set()
         val_2v2_ids = get_live_valhallan_duo_ids(conn, career_id) if t["mode"] == "2v2" else set()
 
-        def entry_rank_icon(player_id, elo_1v1, wins_1v1, duo_id, elo_2v2, duo_wins, md10_done) -> str:
+        def entry_rank_icon(player_id, elo_1v1, wins_1v1, duo_id, elo_2v2, duo_wins, md10_done, trio_id=None, elo_3v3=None, trio_wins=None, trio_md10=True) -> str:
+            if t["mode"] == "3v3":
+                if trio_id and not trio_md10:
+                    return "/assets/ranks/RankedBannerUnranked.png"
+                return rank_info_dict(elo_3v3 or 1500, trio_wins or 0)["icon_url"]
             if t["mode"] == "2v2":
                 if duo_id and not md10_done:
                     return "/assets/ranks/RankedBannerUnranked.png"
@@ -213,15 +221,18 @@ def get_tournament_bracket(
             """
             SELECT te.*,
                    p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
-                   d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10
+                   d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
+                   tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10
             FROM tournament_entries te
             LEFT JOIN players p ON p.id = te.player_id
             LEFT JOIN duos d ON d.id = te.duo_id
+            LEFT JOIN trios tr ON tr.id = te.trio_id
             WHERE te.tournament_id = ?
-              AND (te.player_id = ? OR d.player1_id = ? OR d.player2_id = ?)
+              AND (te.player_id = ? OR d.player1_id = ? OR d.player2_id = ?
+                   OR tr.player1_id = ? OR tr.player2_id = ? OR tr.player3_id = ?)
             LIMIT 1
             """,
-            (tournament_id, user_id, user_id, user_id),
+            (tournament_id, user_id, user_id, user_id, user_id, user_id, user_id),
         ).fetchone()
         user_entry = None
         if user_entry_row:
@@ -240,6 +251,8 @@ def get_tournament_bracket(
                     user_entry_row["player_id"], user_entry_row["p_elo"], user_entry_row["p_wins"],
                     user_entry_row["duo_id"], user_entry_row["d_elo"], user_entry_row["d_wins"],
                     bool(user_entry_row["d_md10"]) if user_entry_row["duo_id"] else True,
+                    user_entry_row["trio_id"], user_entry_row["t_elo"], user_entry_row["t_wins"],
+                    bool(user_entry_row["t_md10"]) if user_entry_row["trio_id"] else True,
                 ),
                 "active_series_id": active_u_series["id"] if active_u_series else None,
                 "current_round_label": active_u_series["round_label"] if active_u_series else None,
@@ -260,16 +273,20 @@ def get_tournament_bracket(
                    e1.entry_name AS entry1_name, e1.seed AS entry1_seed,
                    e1.player_id AS e1_pid, p1.elo_1v1 AS e1_p_elo, p1.wins_1v1 AS e1_p_wins,
                    e1.duo_id AS e1_did, d1.elo_2v2 AS e1_d_elo, d1.wins AS e1_d_wins, d1.md10_completed AS e1_d_md10,
+                   e1.trio_id AS e1_tid, tr1.elo_3v3 AS e1_t_elo, tr1.wins AS e1_t_wins, tr1.md10_completed AS e1_t_md10,
                    e2.entry_name AS entry2_name, e2.seed AS entry2_seed,
                    e2.player_id AS e2_pid, p2.elo_1v1 AS e2_p_elo, p2.wins_1v1 AS e2_p_wins,
-                   e2.duo_id AS e2_did, d2.elo_2v2 AS e2_d_elo, d2.wins AS e2_d_wins, d2.md10_completed AS e2_d_md10
+                   e2.duo_id AS e2_did, d2.elo_2v2 AS e2_d_elo, d2.wins AS e2_d_wins, d2.md10_completed AS e2_d_md10,
+                   e2.trio_id AS e2_tid, tr2.elo_3v3 AS e2_t_elo, tr2.wins AS e2_t_wins, tr2.md10_completed AS e2_t_md10
             FROM series s
             LEFT JOIN tournament_entries e1 ON e1.id = s.entry1_id
             LEFT JOIN players p1 ON p1.id = e1.player_id
             LEFT JOIN duos d1 ON d1.id = e1.duo_id
+            LEFT JOIN trios tr1 ON tr1.id = e1.trio_id
             LEFT JOIN tournament_entries e2 ON e2.id = s.entry2_id
             LEFT JOIN players p2 ON p2.id = e2.player_id
             LEFT JOIN duos d2 ON d2.id = e2.duo_id
+            LEFT JOIN trios tr2 ON tr2.id = e2.trio_id
         """
 
         search_q = (search or "").strip().lower()
@@ -349,6 +366,8 @@ def get_tournament_bracket(
                     s["e1_pid"], s["e1_p_elo"], s["e1_p_wins"],
                     s["e1_did"], s["e1_d_elo"], s["e1_d_wins"],
                     bool(s["e1_d_md10"]) if s["e1_did"] else True,
+                    s["e1_tid"], s["e1_t_elo"], s["e1_t_wins"],
+                    bool(s["e1_t_md10"]) if s["e1_tid"] else True,
                 )
                 if s["entry1_id"]
                 else None
@@ -358,6 +377,8 @@ def get_tournament_bracket(
                     s["e2_pid"], s["e2_p_elo"], s["e2_p_wins"],
                     s["e2_did"], s["e2_d_elo"], s["e2_d_wins"],
                     bool(s["e2_d_md10"]) if s["e2_did"] else True,
+                    s["e2_tid"], s["e2_t_elo"], s["e2_t_wins"],
+                    bool(s["e2_t_md10"]) if s["e2_tid"] else True,
                 )
                 if s["entry2_id"]
                 else None
@@ -381,10 +402,12 @@ def get_tournament_bracket(
             f"""
             SELECT te.*,
                    p.elo_1v1 AS p_elo, p.wins_1v1 AS p_wins,
-                   d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10
+                   d.elo_2v2 AS d_elo, d.wins AS d_wins, d.md10_completed AS d_md10,
+                   tr.elo_3v3 AS t_elo, tr.wins AS t_wins, tr.md10_completed AS t_md10
             FROM tournament_entries te
             LEFT JOIN players p ON p.id = te.player_id
             LEFT JOIN duos d ON d.id = te.duo_id
+            LEFT JOIN trios tr ON tr.id = te.trio_id
             WHERE {e_where}
             ORDER BY CASE WHEN te.final_placement IS NULL THEN 999999 ELSE te.final_placement END ASC,
                      te.seed ASC
@@ -399,12 +422,14 @@ def get_tournament_bracket(
                 r["player_id"], r["p_elo"], r["p_wins"],
                 r["duo_id"], r["d_elo"], r["d_wins"],
                 bool(r["d_md10"]) if r["duo_id"] else True,
+                r["trio_id"], r["t_elo"], r["t_wins"],
+                bool(r["t_md10"]) if r["trio_id"] else True,
             )
             entries.append(ed)
 
     t_dict = dict(t)
     t_dict["bracket_size"] = bracket_size
-    t_dict["total_players_count"] = bracket_size * 2 if t["mode"] == "2v2" else bracket_size
+    t_dict["total_players_count"] = bracket_size * 3 if t["mode"] == "3v3" else (bracket_size * 2 if t["mode"] == "2v2" else bracket_size)
 
     return {
         "tournament": t_dict,
@@ -524,6 +549,19 @@ def get_ranked_overview(career_id: int) -> dict:
             )
         active_duo = user_2v2_duos[0] if user_2v2_duos else None
 
+        # Active 3v3 Trios (Primary Camp Trio + ALL extra Ranked 3v3 Trios!)
+        from app.engine.trios import _enrich_trio_row
+        trio_rows = conn.execute(
+            """
+            SELECT * FROM trios
+            WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+            ORDER BY is_camp_trio DESC, elo_3v3 DESC, id DESC
+            """,
+            (career_id, uid, uid, uid),
+        ).fetchall()
+        user_3v3_trios = [_enrich_trio_row(conn, career_id, uid, r) for r in trio_rows]
+        active_trio = user_3v3_trios[0] if user_3v3_trios else None
+
         # Any active (uncompleted) Ranked series
         active_ranked_rows = conn.execute(
             """
@@ -537,8 +575,10 @@ def get_ranked_overview(career_id: int) -> dict:
 
         def enrich_ranked_row(sr) -> dict:
             sd = dict(sr)
-            u_s = 1 if (sr["p1_a_id"] == uid or sr["p1_b_id"] == uid) else 2
-            opp_ids = [x for x in ([sr["p2_a_id"], sr["p2_b_id"]] if u_s == 1 else [sr["p1_a_id"], sr["p1_b_id"]]) if x]
+            p1c = sr["p1_c_id"] if "p1_c_id" in sr.keys() else None
+            p2c = sr["p2_c_id"] if "p2_c_id" in sr.keys() else None
+            u_s = 1 if uid in (sr["p1_a_id"], sr["p1_b_id"], p1c) else 2
+            opp_ids = [x for x in ([sr["p2_a_id"], sr["p2_b_id"], p2c] if u_s == 1 else [sr["p1_a_id"], sr["p1_b_id"], p1c]) if x]
             if opp_ids:
                 opps = conn.execute(
                     f"""
@@ -548,7 +588,8 @@ def get_ranked_overview(career_id: int) -> dict:
                     """,
                     opp_ids,
                 ).fetchall()
-                sd["opponent_label"] = " & ".join(format_tagged_name(o["name"], o["org_name"], o["org_tag"]) for o in opps)
+                sep = " / " if sr["mode"] == "3v3" else " & "
+                sd["opponent_label"] = sep.join(format_tagged_name(o["name"], o["org_name"], o["org_tag"]) for o in opps)
                 sd["opponent_overall"] = round(sum(o["overall"] for o in opps) / len(opps))
                 sd["opponent_portrait"] = legend_portrait_url(opps[0]["main_legend"])
             else:
@@ -631,6 +672,8 @@ def get_ranked_overview(career_id: int) -> dict:
         },
         "active_duo": active_duo,
         "user_2v2_duos": user_2v2_duos,
+        "active_trio": active_trio,
+        "user_3v3_trios": user_3v3_trios,
         "active_ranked_series": active_ranked,
         "legend_xp_list": leg_xp_list,
         "recent_ranked": recent_ranked,
@@ -639,11 +682,14 @@ def get_ranked_overview(career_id: int) -> dict:
 
 @router.post("/ranked")
 def start_ranked_series(career_id: int, req: RankedRequest = RankedRequest()) -> dict:
-    """Ranked 1v1 or Ranked 2v2 Ladder match (NO Map Striking; supports any active 2v2 partner!)."""
-    mode = "2v2" if req.mode == "2v2" else "1v1"
+    """Ranked 1v1, Ranked 2v2 OR Ranked 3v3 Ladder match (NO Map Striking!)."""
+    mode = req.mode if req.mode in ("1v1", "2v2", "3v3") else "1v1"
     with get_conn() as conn:
         try:
-            sid = create_ranked_series(conn, career_id, mode=mode, best_of=req.best_of, partner_id=req.partner_id)
+            sid = create_ranked_series(
+                conn, career_id, mode=mode, best_of=req.best_of,
+                partner_id=req.partner_id, trio_id=req.trio_id,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     return {"series_id": sid, "mode": mode}
@@ -651,11 +697,14 @@ def start_ranked_series(career_id: int, req: RankedRequest = RankedRequest()) ->
 
 @router.post("/ranked/spam")
 def spam_ranked_endpoint(career_id: int, req: SpamRankedRequest = SpamRankedRequest()) -> dict:
-    """Batch-simulates ALL remaining daily Ranked matches (or `count`) at once and returns the full results list!"""
-    mode = "2v2" if req.mode == "2v2" else "1v1"
+    """Batch-simulates ALL remaining daily Ranked matches (or `count`) for 1v1, 2v2 or 3v3!"""
+    mode = req.mode if req.mode in ("1v1", "2v2", "3v3") else "1v1"
     with get_conn() as conn:
         try:
-            res = spam_ranked_session(conn, career_id, mode=mode, partner_id=req.partner_id, count=req.count)
+            res = spam_ranked_session(
+                conn, career_id, mode=mode, partner_id=req.partner_id,
+                count=req.count, trio_id=req.trio_id,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, **res}
@@ -781,7 +830,35 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
             comp = get_or_init_comp_mastery(conn, career_id, drow["id"], leg_a, leg_b)
             return int(drow["chemistry"] or 55), leg_a, leg_b, comp
 
-        if s["mode"] == "2v2":
+        p1c_id = s["p1_c_id"] if "p1_c_id" in s.keys() else None
+        p2c_id = s["p2_c_id"] if "p2_c_id" in s.keys() else None
+
+        def load_trio_meta(pa: Optional[int], pb: Optional[int], pc: Optional[int]) -> tuple[int, Optional[str], Optional[str], Optional[str], Optional[dict]]:
+            if not pa or not pb or not pc:
+                return 55, None, None, None, None
+            from app.engine.trios import evaluate_trio_comp, resolve_trio_3v3_legends
+            trow = conn.execute(
+                """
+                SELECT * FROM trios
+                WHERE career_id = ?
+                  AND player1_id IN (?, ?, ?) AND player2_id IN (?, ?, ?) AND player3_id IN (?, ?, ?)
+                ORDER BY is_active DESC, id DESC LIMIT 1
+                """,
+                (career_id, pa, pb, pc, pa, pb, pc, pa, pb, pc),
+            ).fetchone()
+            if not trow:
+                return 55, None, None, None, None
+            l1, l2, l3 = resolve_trio_3v3_legends(conn, trow)
+            lmap = {trow["player1_id"]: l1, trow["player2_id"]: l2, trow["player3_id"]: l3}
+            la, lb, lc = lmap.get(pa), lmap.get(pb), lmap.get(pc)
+            comp = evaluate_trio_comp(conn, career_id, la or "Bödvar", lb or "Val", lc or "Ada")
+            return int(trow["chemistry"] or 55), la, lb, lc, comp
+
+        s1_leg_c = s2_leg_c = None
+        if s["mode"] == "3v3":
+            chem1, s1_leg_a, s1_leg_b, s1_leg_c, comp1 = load_trio_meta(s["p1_a_id"], s["p1_b_id"], p1c_id)
+            chem2, s2_leg_a, s2_leg_b, s2_leg_c, comp2 = load_trio_meta(s["p2_a_id"], s["p2_b_id"], p2c_id)
+        elif s["mode"] == "2v2":
             chem1, s1_leg_a, s1_leg_b, comp1 = load_duo_meta(s["p1_a_id"], s["p1_b_id"])
             chem2, s2_leg_a, s2_leg_b, comp2 = load_duo_meta(s["p2_a_id"], s["p2_b_id"])
         else:
@@ -789,11 +866,11 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
             s1_leg_a = s1_leg_b = s2_leg_a = s2_leg_b = None
             comp1 = comp2 = None
 
-        user_side = 1 if (s["p1_a_id"] == user_id or s["p1_b_id"] == user_id) else (
-            2 if (s["p2_a_id"] == user_id or s["p2_b_id"] == user_id) else 0
+        user_side = 1 if user_id in (s["p1_a_id"], s["p1_b_id"], p1c_id) else (
+            2 if user_id in (s["p2_a_id"], s["p2_b_id"], p2c_id) else 0
         )
 
-        # User active duo MD10 status for 2v2 matches
+        # User active duo/trio MD10 status for 2v2/3v3 matches
         user_duo_md10 = None
         if s["mode"] == "2v2" and user_side in (1, 2):
             ua, ub = (s["p1_a_id"], s["p1_b_id"]) if user_side == 1 else (s["p2_a_id"], s["p2_b_id"])
@@ -815,6 +892,26 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
                         "md10_games": int(drow["md10_games"] or 0),
                         "md10_completed": bool(drow["md10_completed"]),
                     }
+        elif s["mode"] == "3v3" and user_side in (1, 2):
+            ua, ub, uc = (s["p1_a_id"], s["p1_b_id"], p1c_id) if user_side == 1 else (s["p2_a_id"], s["p2_b_id"], p2c_id)
+            if ua and ub and uc:
+                trow = conn.execute(
+                    """
+                    SELECT team_name, elo_3v3, md10_games, md10_completed
+                    FROM trios
+                    WHERE career_id = ? AND is_active = 1
+                      AND player1_id IN (?, ?, ?) AND player2_id IN (?, ?, ?) AND player3_id IN (?, ?, ?)
+                    LIMIT 1
+                    """,
+                    (career_id, ua, ub, uc, ua, ub, uc, ua, ub, uc),
+                ).fetchone()
+                if trow:
+                    user_duo_md10 = {
+                        "team_name": trow["team_name"],
+                        "elo_2v2": trow["elo_3v3"],
+                        "md10_games": int(trow["md10_games"] or 0),
+                        "md10_completed": bool(trow["md10_completed"]),
+                    }
 
         def is_pair_same_org(pa: Optional[int], pb: Optional[int]) -> bool:
             if not pa or not pb:
@@ -828,15 +925,17 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
                 and rows[0]["organization_id"] == rows[1]["organization_id"]
             )
 
-        same_org1 = is_pair_same_org(s["p1_a_id"], s["p1_b_id"]) if s["mode"] == "2v2" else False
-        same_org2 = is_pair_same_org(s["p2_a_id"], s["p2_b_id"]) if s["mode"] == "2v2" else False
-        side1_mod = chemistry_to_bot_modifier(chem1, same_org=same_org1) if (s["mode"] == "2v2" and chem1 is not None) else 0
-        side2_mod = chemistry_to_bot_modifier(chem2, same_org=same_org2) if (s["mode"] == "2v2" and chem2 is not None) else 0
+        same_org1 = is_pair_same_org(s["p1_a_id"], s["p1_b_id"]) if s["mode"] in ("2v2", "3v3") else False
+        same_org2 = is_pair_same_org(s["p2_a_id"], s["p2_b_id"]) if s["mode"] in ("2v2", "3v3") else False
+        side1_mod = chemistry_to_bot_modifier(chem1, same_org=same_org1) if (s["mode"] in ("2v2", "3v3") and chem1 is not None) else 0
+        side2_mod = chemistry_to_bot_modifier(chem2, same_org=same_org2) if (s["mode"] in ("2v2", "3v3") and chem2 is not None) else 0
 
         p1a = load_fighter(s["p1_a_id"], side1_mod if user_side == 1 else 0, legend_override=s1_leg_a)
         p1b = load_fighter(s["p1_b_id"], side1_mod if user_side == 1 else 0, legend_override=s1_leg_b)
+        p1c = load_fighter(p1c_id, side1_mod if user_side == 1 else 0, legend_override=s1_leg_c)
         p2a = load_fighter(s["p2_a_id"], side2_mod if user_side == 2 else 0, legend_override=s2_leg_a)
         p2b = load_fighter(s["p2_b_id"], side2_mod if user_side == 2 else 0, legend_override=s2_leg_b)
+        p2c = load_fighter(p2c_id, side2_mod if user_side == 2 else 0, legend_override=s2_leg_c)
 
         games = []
         box_agg: dict[int, dict] = {}
@@ -884,7 +983,7 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
         fixed_arena = variant in ("kung_foot", "brawlball")
         map_strike = get_or_init_strike_state(conn, s, user_side) if (s["tournament_id"] and not fixed_arena) else None
 
-        maps = TOURNAMENT_MAPS_2V2 if s["mode"] == "2v2" else TOURNAMENT_MAPS_1V1
+        maps = TOURNAMENT_MAPS_2V2 if s["mode"] in ("2v2", "3v3") else TOURNAMENT_MAPS_1V1
         next_game_num = len(games) + 1
         if variant == "kung_foot":
             suggested_map = "Kung Foot Arena"
@@ -900,29 +999,33 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
                 if (map_strike and map_strike.get("picked_map"))
                 else maps[(series_id + next_game_num) % len(maps)]
             )
-            mode_label = "Eternal Sports Triples Championship"
-            rules_label = "Triples • 3 Stocks • 8:00 • Team Damage: ON • Gadgets: OFF"
+            mode_label = "Eternal Sports Triples 3v3"
+            rules_label = "3v3 Padrão • 3 Stocks • 8:00 • Team Damage: ON • Gadgets: OFF"
         elif variant == "crew_battle":
             suggested_map = (
                 map_strike["picked_map"]
                 if (map_strike and map_strike.get("picked_map"))
                 else maps[(series_id + next_game_num) % len(maps)]
             )
-            mode_label = "Crew Battle (Crew Stock MD5)"
-            rules_label = "Crew Battle • 3 Stocks/Round • MD5 de Clãs & ORGs • Gadgets: OFF"
+            mode_label = "3v3 Crew Battle (Crew Stock MD5)"
+            rules_label = "3v3 Crew Battle • 3 Stocks/Player (9 Stocks/Crew) • MD5 • Gadgets: OFF"
         else:
             suggested_map = (
                 map_strike["picked_map"]
                 if (map_strike and map_strike.get("picked_map"))
                 else maps[(series_id + next_game_num) % len(maps)]
             )
-            mode_label = "2v2 Stock (Team Damage: ON)" if s["mode"] == "2v2" else "1v1 Stock"
+            mode_label = (
+                "3v3 Stock (Team Damage: ON)"
+                if s["mode"] == "3v3"
+                else ("2v2 Stock (Team Damage: ON)" if s["mode"] == "2v2" else "1v1 Stock")
+            )
             rules_label = "3 Stocks • 8:00 • Gadgets: OFF • Test Features: OFF"
 
         bots_setup = []
         if user_side in (1, 2):
-            allies = [p for p in ([p1a, p1b] if user_side == 1 else [p2a, p2b]) if p and not p["is_user"]]
-            enemies = [p for p in ([p2a, p2b] if user_side == 1 else [p1a, p1b]) if p]
+            allies = [p for p in ([p1a, p1b, p1c] if user_side == 1 else [p2a, p2b, p2c]) if p and not p["is_user"]]
+            enemies = [p for p in ([p2a, p2b, p2c] if user_side == 1 else [p1a, p1b, p1c]) if p]
             for ally in allies:
                 bots_setup.append(
                     {
@@ -994,8 +1097,8 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
         "user_side": user_side,
         "user_duo_md10": user_duo_md10,
         "rematch": rematch_info,
-        "side1": {"players": [p for p in (p1a, p1b) if p], "chemistry": chem1, "same_org": same_org1, "comp": comp1},
-        "side2": {"players": [p for p in (p2a, p2b) if p], "chemistry": chem2, "same_org": same_org2, "comp": comp2},
+        "side1": {"players": [p for p in (p1a, p1b, p1c) if p], "chemistry": chem1, "same_org": same_org1, "comp": comp1},
+        "side2": {"players": [p for p in (p2a, p2b, p2c) if p], "chemistry": chem2, "same_org": same_org2, "comp": comp2},
         "games": games,
         "series_box_score": series_box_score,
         "post_match_2v2_individual": post_match_2v2_ind,
@@ -1033,8 +1136,10 @@ def simulate_one_game(career_id: int, series_id: int) -> dict:
             duration_seconds=sim.duration_seconds,
             p1_a_legend=sim.p1_a_legend,
             p1_b_legend=sim.p1_b_legend,
+            p1_c_legend=sim.p1_c_legend,
             p2_a_legend=sim.p2_a_legend,
             p2_b_legend=sim.p2_b_legend,
+            p2_c_legend=sim.p2_c_legend,
             user_damage_dealt=sim.user_damage_dealt,
             user_damage_taken=sim.user_damage_taken,
             user_kos=sim.user_kos,
@@ -1079,12 +1184,16 @@ def record_played_game(career_id: int, series_id: int, req: RecordGameRequest) -
         ):
             career_row = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (career_id,)).fetchone()
             uid = career_row["user_player_id"] if career_row else -1
-            u_side = 1 if (s["p1_a_id"] == uid or s["p1_b_id"] == uid) else 2
+            p1c_id = s["p1_c_id"] if "p1_c_id" in s.keys() else None
+            p2c_id = s["p2_c_id"] if "p2_c_id" in s.keys() else None
+            u_side = 1 if uid in (s["p1_a_id"], s["p1_b_id"], p1c_id) else 2
             pids = [
                 (1, s["p1_a_id"], req.p1_a_legend),
                 (1, s["p1_b_id"], req.p1_b_legend),
+                (1, p1c_id, req.p1_c_legend),
                 (2, s["p2_a_id"], req.p2_a_legend),
                 (2, s["p2_b_id"], req.p2_b_legend),
+                (2, p2c_id, req.p2_c_legend),
             ]
             u_dmg = round(float(req.user_damage_dealt or 0.0), 1)
             u_taken = round(float(req.user_damage_taken if req.user_damage_taken is not None else (req.opp_damage_dealt or 0.0)), 1)
@@ -1154,8 +1263,10 @@ def record_played_game(career_id: int, series_id: int, req: RecordGameRequest) -
                 duration_seconds=req.duration_seconds,
                 p1_a_legend=req.p1_a_legend,
                 p1_b_legend=req.p1_b_legend,
+                p1_c_legend=req.p1_c_legend,
                 p2_a_legend=req.p2_a_legend,
                 p2_b_legend=req.p2_b_legend,
+                p2_c_legend=req.p2_c_legend,
                 user_damage_dealt=req.user_damage_dealt,
                 user_damage_taken=req.user_damage_taken,
                 user_kos=req.user_kos,

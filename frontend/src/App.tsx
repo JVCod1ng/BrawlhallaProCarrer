@@ -10,6 +10,7 @@ import {
   Swords,
   Trophy,
   Users,
+  UsersRound,
 } from "lucide-react";
 import { api } from "./api/client";
 import { LegendAvatar } from "./components/UiKit";
@@ -25,6 +26,7 @@ import { PlayerProfilePage } from "./pages/PlayerProfilePage";
 import { RankedPage } from "./pages/RankedPage";
 import { RankingsPage } from "./pages/RankingsPage";
 import { TournamentsPage } from "./pages/TournamentsPage";
+import { TrioHubPage } from "./pages/TrioHubPage";
 import type { CareerSummary, DashboardData, MetaData } from "./types";
 
 type TabKey =
@@ -34,6 +36,7 @@ type TabKey =
   | "tournaments"
   | "rankings"
   | "duo"
+  | "trio"
   | "org"
   | "hub"
   | "inbox"
@@ -178,6 +181,9 @@ export default function App() {
   const campActiveCount = dashboard.active_series.filter((s) => s.tournament_id !== null).length;
   const pendingInvitesCount = dashboard.pending_camp_invites?.length || 0;
   const inboxBadge = Math.max(dashboard.unread_inbox || 0, pendingInvitesCount) || undefined;
+  const duoInteractionBadge =
+    (dashboard.duo_interactions?.active || []).filter((i: any) => i.status === "pending" || i.status === "active")
+      .length || undefined;
 
   const navItems: Array<{ key: TabKey; label: string; icon: any; badge?: number }> = [
     { key: "dashboard", label: "Painel", icon: LayoutDashboard },
@@ -185,7 +191,8 @@ export default function App() {
     { key: "ranked", label: "Ranked", icon: Swords, badge: rankedActiveCount || undefined },
     { key: "tournaments", label: "Camps", icon: GitBranch, badge: campActiveCount || undefined },
     { key: "rankings", label: "Ranking", icon: Trophy },
-    { key: "duo", label: "Duo 2v2", icon: Users },
+    { key: "duo", label: "Duo 2v2", icon: Users, badge: duoInteractionBadge },
+    { key: "trio", label: "Trio 3v3", icon: UsersRound },
     { key: "org", label: "ORG", icon: Building2 },
     { key: "hub", label: "Loja", icon: Briefcase },
     { key: "inbox", label: "E-mails", icon: Inbox, badge: inboxBadge },
@@ -193,9 +200,9 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Authentic Pro Brawlhalla Navbar (fits all 9 tabs cleanly without clipping at 1100px+!) */}
+      {/* Authentic Pro Brawlhalla Navbar (fits all 10 tabs cleanly without clipping at 1180px+!) */}
       <header className="sticky top-0 z-30 border-b-2 border-[#274059] bg-[#121e2b]">
-        <div className="max-w-7xl mx-auto px-3 h-15 flex items-center justify-between gap-2">
+        <div className="max-w-7xl mx-auto px-2.5 h-15 flex items-center justify-between gap-1.5">
           <nav className="flex items-center h-full gap-0.5 overflow-x-auto no-scrollbar">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -205,7 +212,7 @@ export default function App() {
                   key={item.key}
                   onClick={() => setTab(item.key)}
                   title={item.label}
-                  className={`relative shrink-0 h-full inline-flex items-center gap-1 px-2 text-[11px] uppercase tracking-tight border-b-4 transition cursor-pointer ${
+                  className={`relative shrink-0 h-full inline-flex items-center gap-1 px-1.5 xl:px-2 text-[11px] uppercase tracking-tight border-b-4 transition cursor-pointer ${
                     active
                       ? "border-[#ffd700] text-[#ffd700] bg-[#1a2d40]"
                       : "border-transparent text-[#7ae4e7] hover:text-white hover:bg-[#182838]"
@@ -358,6 +365,17 @@ export default function App() {
 
         {tab === "duo" && (
           <DuoHubPage
+            careerId={activeCareerId}
+            meta={meta}
+            onOpenProfile={openProfile}
+            onNavigate={(t) => setTab(t as TabKey)}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onNotify={notify}
+          />
+        )}
+
+        {tab === "trio" && (
+          <TrioHubPage
             careerId={activeCareerId}
             meta={meta}
             onOpenProfile={openProfile}

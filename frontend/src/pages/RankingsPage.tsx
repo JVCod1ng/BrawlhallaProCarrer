@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  Building2,
   ChevronLeft,
   ChevronRight,
   Coins,
@@ -9,13 +10,15 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Trophy,
+  UsersRound,
 } from "lucide-react";
 import { api } from "../api/client";
 import { ChampionBadgesRow, LegendAvatar, OvrBadge, Panel, PlayerNameTag } from "../components/UiKit";
 import type { MetaData, Player, UserDuoStatus } from "../types";
 
-type RankingTab = "1v1" | "2v2" | "pr" | "earnings";
+type RankingTab = "1v1" | "2v2" | "3v3" | "pr" | "earnings" | "orgs" | "mastery";
 
 export function RankingsPage({
   careerId,
@@ -36,16 +39,26 @@ export function RankingsPage({
   const [search, setSearch] = useState("");
   const [sortBy, setSortBy] = useState("elo_1v1");
   const [sortBy2v2, setSortBy2v2] = useState("elo_2v2");
+  const [sortBy3v3, setSortBy3v3] = useState("elo_3v3");
+  const [legendFilter, setLegendFilter] = useState("ALL");
   const [retiredOnly, setRetiredOnly] = useState(false);
   const [page, setPage] = useState(1);
 
   const [players, setPlayers] = useState<Player[]>([]);
   const [duos, setDuos] = useState<any[]>([]);
+  const [trios, setTrios] = useState<any[]>([]);
+  const [orgs, setOrgs] = useState<any[]>([]);
+  const [masteryEntries, setMasteryEntries] = useState<any[]>([]);
+  const [allLegends, setAllLegends] = useState<string[]>([]);
   const [userDuoStatus, setUserDuoStatus] = useState<UserDuoStatus | null>(null);
   const [total1v1, setTotal1v1] = useState(0);
   const [totalPages1v1, setTotalPages1v1] = useState(1);
   const [total2v2, setTotal2v2] = useState(0);
   const [totalPages2v2, setTotalPages2v2] = useState(1);
+  const [total3v3, setTotal3v3] = useState(0);
+  const [totalPages3v3, setTotalPages3v3] = useState(1);
+  const [totalMastery, setTotalMastery] = useState(0);
+  const [totalPagesMastery, setTotalPagesMastery] = useState(1);
 
   const [importing, setImporting] = useState(false);
   const [syncingApi, setSyncingApi] = useState(false);
@@ -54,23 +67,52 @@ export function RankingsPage({
 
   async function load(targetPage = page) {
     try {
-      const res = await api.getRankings(careerId, {
-        region: region === "ALL" ? undefined : region,
-        tier: tier === "ALL" ? undefined : tier,
-        search,
-        retired_only: retiredOnly,
-        sort_by: effectiveSort1v1,
-        sort_by_2v2: sortBy2v2,
-        page: targetPage,
-        page_size: 50,
-      });
-      setPlayers(res.players_1v1);
-      setDuos(res.duos_2v2);
-      setUserDuoStatus(res.user_duo_status);
-      setTotal1v1(res.total_1v1);
-      setTotalPages1v1(res.total_pages_1v1);
-      setTotal2v2(res.total_2v2);
-      setTotalPages2v2(res.total_pages_2v2);
+      const regParam = region === "ALL" ? undefined : region;
+      if (tab === "orgs") {
+        const res = await api.getOrgsRanking(careerId, { region: regParam, search });
+        setOrgs(res.orgs || []);
+      } else if (tab === "mastery") {
+        const res = await api.getMasteryRanking(careerId, {
+          legend: legendFilter === "ALL" ? undefined : legendFilter,
+          region: regParam,
+          search,
+          page: targetPage,
+          page_size: 50,
+        });
+        setMasteryEntries(res.entries || []);
+        setTotalMastery(res.total || 0);
+        setTotalPagesMastery(res.total_pages || 1);
+        if (res.all_legends?.length) setAllLegends(res.all_legends);
+      } else if (tab === "3v3") {
+        const res = await api.getTriosRanking(careerId, {
+          region: regParam,
+          search,
+          sort_by: sortBy3v3,
+          page: targetPage,
+          page_size: 50,
+        });
+        setTrios(res.trios || []);
+        setTotal3v3(res.total || 0);
+        setTotalPages3v3(res.total_pages || 1);
+      } else {
+        const res = await api.getRankings(careerId, {
+          region: regParam,
+          tier: tier === "ALL" ? undefined : tier,
+          search,
+          retired_only: retiredOnly,
+          sort_by: effectiveSort1v1,
+          sort_by_2v2: sortBy2v2,
+          page: targetPage,
+          page_size: 50,
+        });
+        setPlayers(res.players_1v1);
+        setDuos(res.duos_2v2);
+        setUserDuoStatus(res.user_duo_status);
+        setTotal1v1(res.total_1v1);
+        setTotalPages1v1(res.total_pages_1v1);
+        setTotal2v2(res.total_2v2);
+        setTotalPages2v2(res.total_pages_2v2);
+      }
     } catch (err: any) {
       onNotify(err.message, "err");
     }
@@ -79,7 +121,7 @@ export function RankingsPage({
   useEffect(() => {
     setPage(1);
     load(1);
-  }, [careerId, tab, region, tier, search, sortBy, sortBy2v2, retiredOnly]);
+  }, [careerId, tab, region, tier, search, sortBy, sortBy2v2, sortBy3v3, legendFilter, retiredOnly]);
 
   useEffect(() => {
     load(page);
@@ -116,7 +158,16 @@ export function RankingsPage({
     }
   }
 
-  const activeTotalPages = tab === "2v2" ? totalPages2v2 : totalPages1v1;
+  const activeTotalPages =
+    tab === "2v2"
+      ? totalPages2v2
+      : tab === "3v3"
+        ? totalPages3v3
+        : tab === "mastery"
+          ? totalPagesMastery
+          : tab === "orgs"
+            ? 1
+            : totalPages1v1;
 
   return (
     <div className="space-y-5">
@@ -231,15 +282,48 @@ export function RankingsPage({
         </div>
       )}
 
+      {tab === "orgs" && (
+        <div className="rounded-xl border-2 border-[#f59e0b] bg-gradient-to-r from-[#2c210e] to-[#132638] p-3.5 flex items-center gap-3 text-xs text-[#fde68a]">
+          <Building2 className="w-5 h-5 text-[#ffd700] shrink-0" />
+          <div>
+            <strong className="text-[#ffd700] uppercase">Ranking Mundial das Guildas / ORGs (Power Ranking dos Membros):</strong>{" "}
+            Classificação oficial das Organizações &amp; Clãs com base na soma do <strong>PR Score</strong> de todos os seus membros ativos! Contrate estrelas e evolua seu elenco na aba ORG para liderar o topo!
+          </div>
+        </div>
+      )}
+
+      {tab === "mastery" && (
+        <div className="rounded-xl border-2 border-[#ec4899] bg-gradient-to-r from-[#2e1227] to-[#122238] p-3.5 flex items-center gap-3 text-xs text-[#fbcfe8]">
+          <Sparkles className="w-5 h-5 text-[#ffd700] shrink-0" />
+          <div>
+            <strong className="text-[#ffd700] uppercase">Ranking Global de Maestria das Lendas ({totalMastery.toLocaleString("pt-BR")} registros):</strong>{" "}
+            TODOS os jogadores (você + todos os NPCs do mundo) ganham XP de Lenda conforme jogam partidas Ranked e Camps — desbloqueando o <strong>Nome Dourado (Nv. 100)</strong> organicamente!
+          </div>
+        </div>
+      )}
+
+      {tab === "3v3" && (
+        <div className="rounded-xl border-2 border-[#38b6ff] bg-gradient-to-r from-[#112a3e] to-[#1d1c3a] p-3.5 flex items-center gap-3 text-xs text-[#d6ecff]">
+          <UsersRound className="w-5 h-5 text-[#7ae4e7] shrink-0" />
+          <div>
+            <strong className="text-[#ffd700] uppercase">Ladder Oficial 3v3 Trios ({total3v3.toLocaleString("pt-BR")} Trios):</strong>{" "}
+            Classificação dos esquadrões 3v3 de Triples &amp; Crew Battle em todas as regiões! Monte seu Trio na aba <strong>Trio 3v3</strong> e complete a MD10 na Ranked 3v3.
+          </div>
+        </div>
+      )}
+
       {/* Corehalla-Style Filters Toolbar */}
       <div className="brawl-panel p-4 flex flex-wrap items-center gap-3">
         <div className="flex flex-wrap rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] p-0.5 text-xs">
           {(
             [
-              { id: "1v1", label: `1v1 Ladder`, activeCls: "bg-[#38b6ff] text-[#0c1622]" },
-              { id: "2v2", label: `2v2 Duplas`, activeCls: "bg-[#ffd700] text-[#0c1622]" },
-              { id: "pr", label: "Power Ranking (PR)", activeCls: "bg-[#a855f7] text-white" },
-              { id: "earnings", label: "Earnings (USD)", activeCls: "bg-[#3dd68c] text-[#0c1622]" },
+              { id: "1v1", label: "1v1 Ladder", activeCls: "bg-[#38b6ff] text-[#0c1622]" },
+              { id: "2v2", label: "2v2 Duplas", activeCls: "bg-[#ffd700] text-[#0c1622]" },
+              { id: "3v3", label: "3v3 Trios", activeCls: "bg-[#06b6d4] text-[#0c1622]" },
+              { id: "pr", label: "PR Score", activeCls: "bg-[#a855f7] text-white" },
+              { id: "orgs", label: "Guildas / ORGs", activeCls: "bg-[#f59e0b] text-[#0c1622]" },
+              { id: "mastery", label: "Maestria Lendas", activeCls: "bg-[#ec4899] text-white" },
+              { id: "earnings", label: "Earnings", activeCls: "bg-[#3dd68c] text-[#0c1622]" },
             ] as const
           ).map((t) => (
             <button
@@ -248,7 +332,7 @@ export function RankingsPage({
                 setTab(t.id);
                 setPage(1);
               }}
-              className={`px-3 py-1.5 rounded uppercase cursor-pointer transition ${
+              className={`px-2.5 py-1.5 rounded uppercase cursor-pointer transition ${
                 tab === t.id ? t.activeCls : "text-[#9cb5cc] hover:text-white"
               }`}
             >
@@ -263,7 +347,17 @@ export function RankingsPage({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={tab === "2v2" ? "Buscar dupla, jogador, lenda ou org..." : "Buscar jogador, lenda ou org..."}
+            placeholder={
+              tab === "orgs"
+                ? "Buscar ORG ou TAG..."
+                : tab === "mastery"
+                  ? "Buscar jogador ou lenda..."
+                  : tab === "3v3"
+                    ? "Buscar trio ou jogador..."
+                    : tab === "2v2"
+                      ? "Buscar dupla, jogador, lenda ou org..."
+                      : "Buscar jogador, lenda ou org..."
+            }
             className="w-full rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] pl-9 pr-3 py-2 text-xs text-white focus:border-[#38b6ff] focus:outline-none"
           />
         </div>
@@ -281,7 +375,22 @@ export function RankingsPage({
           ))}
         </select>
 
-        {tab !== "earnings" && (
+        {tab === "mastery" && (
+          <select
+            value={legendFilter}
+            onChange={(e) => setLegendFilter(e.target.value)}
+            className="rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
+          >
+            <option value="ALL">Todas as Lendas ({allLegends.length || meta.legends.length})</option>
+            {(allLegends.length > 0 ? allLegends : meta.legends.map((l) => l.name)).map((leg) => (
+              <option key={leg} value={leg}>
+                {leg}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {tab !== "earnings" && tab !== "orgs" && tab !== "mastery" && tab !== "3v3" && (
           <select
             value={tier}
             onChange={(e) => setTier(e.target.value)}
@@ -293,6 +402,19 @@ export function RankingsPage({
             <option value="Platinum">Platina (1680-1999)</option>
             <option value="Gold">Ouro (1390-1679)</option>
             <option value="Silver">Prata (&lt;1390)</option>
+          </select>
+        )}
+
+        {tab === "3v3" && (
+          <select
+            value={sortBy3v3}
+            onChange={(e) => setSortBy3v3(e.target.value)}
+            className="rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
+          >
+            <option value="elo_3v3">Ordenar: ELO 3v3</option>
+            <option value="pr_score">Ordenar: PR 3v3</option>
+            <option value="wins">Ordenar: Vitórias</option>
+            <option value="chemistry">Ordenar: Química</option>
           </select>
         )}
 
@@ -326,7 +448,7 @@ export function RankingsPage({
           </select>
         )}
 
-        {tab !== "2v2" && (
+        {tab !== "2v2" && tab !== "3v3" && tab !== "orgs" && tab !== "mastery" && (
           <button
             onClick={() => setRetiredOnly((v) => !v)}
             className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-2 text-xs uppercase cursor-pointer ${
@@ -370,7 +492,269 @@ export function RankingsPage({
       {/* Tables (ZERO "Bot Difficulty" column!) */}
       <Panel className="p-0 overflow-hidden">
         <div className="overflow-x-auto">
-          {tab === "2v2" ? (
+          {tab === "orgs" ? (
+            <table className="w-full text-left text-xs corehalla-table">
+              <thead>
+                <tr>
+                  <th className="py-3 px-3">Rank</th>
+                  <th className="py-3 px-3">Guilda / ORG</th>
+                  <th className="py-3 px-3">Serv.</th>
+                  <th className="py-3 px-3">Elenco</th>
+                  <th className="py-3 px-3">OVR Médio</th>
+                  <th className="py-3 px-3">Principais Estrelas (Top 3 PR)</th>
+                  <th className="py-3 px-3">Earnings</th>
+                  <th className="py-3 px-3">Títulos</th>
+                  <th className="py-3 px-3">PR Total (Top 5)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {orgs.map((o) => (
+                  <tr
+                    key={o.id}
+                    className={
+                      o.is_user_owned
+                        ? "!bg-[#173d59] ring-1 ring-inset ring-[#ffd700]"
+                        : o.is_originals
+                          ? "!bg-[#2c2510]"
+                          : ""
+                    }
+                  >
+                    <td className="py-2.5 px-3 font-num text-[#ffd700] font-bold">#{o.rank}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className="rounded-md border px-2 py-1 text-[11px] font-num font-bold uppercase shrink-0"
+                          style={{
+                            borderColor: o.color_hex || "#38b6ff",
+                            color: o.color_hex && o.color_hex.toLowerCase() !== "#000000" ? o.color_hex : "#ffffff",
+                            backgroundColor: "#0c1622",
+                          }}
+                        >
+                          {o.tag}
+                        </span>
+                        <div>
+                          <div className="text-white font-bold flex items-center gap-1.5 flex-wrap">
+                            <span>{o.name}</span>
+                            {o.is_user_owned && (
+                              <span className="rounded bg-[#ffd700] text-[#0c1622] px-1.5 text-[9px] uppercase">
+                                SUA ORG
+                              </span>
+                            )}
+                            {o.is_originals && (
+                              <span className="rounded bg-[#3b2c06] border border-[#f5c52b] text-[#f8ce46] px-1.5 text-[9px] uppercase">
+                                LENDAS
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-[#8fa9c2]">
+                            Tier {o.tier} • Prestígio {o.prestige}/99
+                          </div>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{o.region}</td>
+                    <td className="py-2.5 px-3 font-num text-white">{o.roster_size} pros</td>
+                    <td className="py-2.5 px-3">
+                      <OvrBadge ovr={Math.round(o.avg_ovr || 70)} size="sm" />
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {(o.top_members || []).map((m: any) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => onOpenProfile?.(m.id)}
+                            className="inline-flex items-center gap-1 rounded-md bg-[#0e1b29] border border-[#2a4561] hover:border-[#ffd700] px-1.5 py-0.5 text-[10px] text-white cursor-pointer"
+                          >
+                            <LegendAvatar src={m.legend_portrait} name={m.main_legend} size="xs" />
+                            <span>{m.name}</span>
+                            <span className="font-num text-[#d8b4fe]">({Math.round(m.pr_score_1v1)})</span>
+                          </button>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#3dd68c]">
+                      USD {Math.round(o.total_earnings || 0).toLocaleString("en-US")}
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#ffd700]">{o.total_titles}</td>
+                    <td className="py-2.5 px-3 font-num">
+                      <span className="rounded bg-[#2b1d45] border border-[#8e5be0] px-2.5 py-0.5 text-[#d8b4fe] font-bold">
+                        {Math.round(o.total_pr || 0).toLocaleString("pt-BR")}
+                      </span>
+                      <span className="text-[10px] text-[#8fa9c2] ml-1.5">(Top5: {Math.round(o.top5_pr || 0)})</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : tab === "mastery" ? (
+            <table className="w-full text-left text-xs corehalla-table">
+              <thead>
+                <tr>
+                  <th className="py-3 px-3">Rank</th>
+                  <th className="py-3 px-3">Jogador</th>
+                  <th className="py-3 px-3">Serv.</th>
+                  <th className="py-3 px-3">Lenda</th>
+                  <th className="py-3 px-3">Nível</th>
+                  <th className="py-3 px-3">XP Total &amp; Progresso</th>
+                  <th className="py-3 px-3">OVR</th>
+                  <th className="py-3 px-3">ELO 1v1</th>
+                </tr>
+              </thead>
+              <tbody>
+                {masteryEntries.map((m) => (
+                  <tr
+                    key={`${m.player_id}-${m.legend_name}`}
+                    className={m.is_user ? "!bg-[#173d59] ring-1 ring-inset ring-[#38b6ff]" : ""}
+                  >
+                    <td className="py-2.5 px-3 font-num text-[#8ba5bf]">#{m.rank}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => onOpenProfile?.(m.player_id)}
+                          className="hover:underline cursor-pointer text-left"
+                        >
+                          <PlayerNameTag
+                            name={m.tagged_name || m.name}
+                            isGoldName={Boolean(m.is_gold_name)}
+                            legendLevel={m.level}
+                            championBadges={m.champion_badges}
+                            badgeSize="xs"
+                          />
+                        </button>
+                        {m.is_user && (
+                          <span className="rounded bg-[#38b6ff] text-[#0c1622] px-1.5 text-[9px]">VOCÊ</span>
+                        )}
+                      </div>
+                      {m.org_name && (
+                        <div className="text-[10px] mt-0.5" style={{ color: m.org_color || "#7ae4e7" }}>
+                          {m.org_name}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{m.region}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-2">
+                        <LegendAvatar
+                          src={m.legend_portrait}
+                          name={m.legend_name}
+                          size="xs"
+                          borderColor={m.is_gold_name ? "#f8ce46" : "#ec4899"}
+                        />
+                        <span className="text-white font-bold">{m.legend_name}</span>
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 font-num">
+                      <span
+                        className={`rounded px-2 py-0.5 font-bold ${
+                          m.level >= 100
+                            ? "bg-[#3b2c06] border border-[#f5c52b] text-[#f8ce46]"
+                            : "bg-[#143047] border border-[#2d5778] text-[#7ae4e7]"
+                        }`}
+                      >
+                        Nv. {m.level}
+                      </span>
+                    </td>
+                    <td className="py-2.5 px-3 min-w-44">
+                      <div className="flex items-center justify-between text-[10px] font-num mb-1">
+                        <span className="text-white">{Number(m.xp || 0).toLocaleString("pt-BR")} XP</span>
+                        <span className="text-[#9cb5cc]">{m.level >= 100 ? "MAX" : `${m.progress_pct}%`}</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#15283a] overflow-hidden">
+                        <div
+                          className={`h-full ${
+                            m.level >= 100
+                              ? "bg-gradient-to-r from-[#ffd700] to-[#ffae00]"
+                              : "bg-gradient-to-r from-[#ec4899] to-[#38b6ff]"
+                          }`}
+                          style={{ width: `${m.progress_pct}%` }}
+                        />
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <OvrBadge ovr={m.overall} size="sm" />
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#ffd700]">{m.elo_1v1}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : tab === "3v3" ? (
+            <table className="w-full text-left text-xs corehalla-table">
+              <thead>
+                <tr>
+                  <th className="py-3 px-3">Rank</th>
+                  <th className="py-3 px-3">Elo</th>
+                  <th className="py-3 px-3">Trio 3v3</th>
+                  <th className="py-3 px-3">Serv.</th>
+                  <th className="py-3 px-3">Lendas</th>
+                  <th className="py-3 px-3">OVR</th>
+                  <th className="py-3 px-3">ELO / Peak</th>
+                  <th className="py-3 px-3">V-D (WR)</th>
+                  <th className="py-3 px-3">Química</th>
+                  <th className="py-3 px-3">PR 3v3</th>
+                </tr>
+              </thead>
+              <tbody>
+                {trios.map((tr) => (
+                  <tr key={tr.id} className={tr.involves_user ? "!bg-[#173d59] ring-1 ring-inset ring-[#ffd700]" : ""}>
+                    <td className="py-2.5 px-3 font-num text-[#8ba5bf]">#{tr.rank}</td>
+                    <td className="py-2.5 px-3">
+                      {tr.rank_info && (
+                        <img src={tr.rank_info.icon_url} alt={tr.rank_info.tier_pt} className="w-7 h-7 object-contain" />
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {(tr.players || []).map((pl: any, idx: number) => (
+                          <React.Fragment key={pl.id}>
+                            {idx > 0 && <span className="text-[#7ae4e7]">/</span>}
+                            <button
+                              type="button"
+                              onClick={() => onOpenProfile?.(pl.id)}
+                              className="text-white hover:text-[#ffd700] hover:underline cursor-pointer"
+                            >
+                              {pl.name}
+                            </button>
+                          </React.Fragment>
+                        ))}
+                        {tr.involves_user && (
+                          <span className="ml-1 rounded bg-[#ffd700] text-[#0c1622] px-1.5 text-[9px] uppercase">
+                            SEU TRIO
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{tr.region}</td>
+                    <td className="py-2.5 px-3">
+                      <div className="flex items-center gap-1">
+                        {(tr.players || []).map((pl: any) => (
+                          <LegendAvatar key={pl.id} src={pl.portrait} name={pl.legend} size="xs" />
+                        ))}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <OvrBadge ovr={tr.avg_overall ?? 75} size="sm" />
+                    </td>
+                    <td className="py-2.5 px-3 font-num">
+                      <span className="text-[#ffd700]">{tr.elo_3v3}</span>
+                      <span className="text-[#6f8ba6] text-[10px]"> / {tr.peak_elo_3v3}</span>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-[#b4c8db]">
+                      {tr.wins}-{tr.losses} <span className="text-[10px] text-[#7ae4e7]">({tr.winrate}%)</span>
+                    </td>
+                    <td className="py-2.5 px-3 font-num text-white">{tr.chemistry}/100</td>
+                    <td className="py-2.5 px-3 font-num">
+                      <span className="rounded bg-[#2b1d45] border border-[#8e5be0] px-2 py-0.5 text-[#d8b4fe]">
+                        {Math.round(tr.pr_score ?? 0)}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : tab === "2v2" ? (
             <table className="w-full text-left text-xs corehalla-table">
               <thead>
                 <tr>

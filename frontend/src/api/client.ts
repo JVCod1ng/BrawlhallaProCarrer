@@ -114,12 +114,12 @@ export const api = {
     return req<TournamentBracketResponse>(`/api/careers/${cid}/tournaments/${tid}${qs ? `?${qs}` : ""}`);
   },
   getRankedOverview: (cid: number) => req<any>(`/api/careers/${cid}/ranked/overview`),
-  startRanked: (cid: number, mode: "1v1" | "2v2" = "1v1", best_of: 1 | 3 = 1, partner_id?: number) =>
+  startRanked: (cid: number, mode: "1v1" | "2v2" | "3v3" = "1v1", best_of: 1 | 3 = 1, partner_id?: number, trio_id?: number) =>
     req<{ series_id: number; mode: string }>(`/api/careers/${cid}/ranked`, {
       method: "POST",
-      body: JSON.stringify({ mode, best_of, partner_id }),
+      body: JSON.stringify({ mode, best_of, partner_id, trio_id }),
     }),
-  spamRanked: (cid: number, payload: { mode: "1v1" | "2v2"; partner_id?: number; count?: number }) =>
+  spamRanked: (cid: number, payload: { mode: "1v1" | "2v2" | "3v3"; partner_id?: number; trio_id?: number; count?: number }) =>
     req<any>(`/api/careers/${cid}/ranked/spam`, {
       method: "POST",
       body: JSON.stringify(payload),
@@ -182,6 +182,80 @@ export const api = {
       user_duo_status: UserDuoStatus | null;
     }>(`/api/careers/${cid}/rankings?${sp.toString()}`);
   },
+  getOrgsRanking: (cid: number, params: { region?: string; search?: string } = {}) => {
+    const sp = new URLSearchParams();
+    if (params.region) sp.set("region", params.region);
+    if (params.search) sp.set("search", params.search);
+    const qs = sp.toString();
+    return req<{ total: number; orgs: any[] }>(`/api/careers/${cid}/rankings/orgs${qs ? `?${qs}` : ""}`);
+  },
+  getMasteryRanking: (
+    cid: number,
+    params: { legend?: string; region?: string; search?: string; page?: number; page_size?: number } = {}
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.legend) sp.set("legend", params.legend);
+    if (params.region) sp.set("region", params.region);
+    if (params.search) sp.set("search", params.search);
+    if (params.page) sp.set("page", String(params.page));
+    if (params.page_size) sp.set("page_size", String(params.page_size));
+    const qs = sp.toString();
+    return req<{
+      page: number;
+      page_size: number;
+      total: number;
+      total_pages: number;
+      legend_filter: string;
+      all_legends: string[];
+      entries: any[];
+    }>(`/api/careers/${cid}/rankings/mastery${qs ? `?${qs}` : ""}`);
+  },
+  getTriosRanking: (
+    cid: number,
+    params: { region?: string; search?: string; sort_by?: string; page?: number; page_size?: number } = {}
+  ) => {
+    const sp = new URLSearchParams();
+    if (params.region) sp.set("region", params.region);
+    if (params.search) sp.set("search", params.search);
+    if (params.sort_by) sp.set("sort_by", params.sort_by);
+    if (params.page) sp.set("page", String(params.page));
+    if (params.page_size) sp.set("page_size", String(params.page_size));
+    const qs = sp.toString();
+    return req<{
+      page: number;
+      page_size: number;
+      total: number;
+      total_pages: number;
+      trios: any[];
+    }>(`/api/careers/${cid}/rankings/trios${qs ? `?${qs}` : ""}`);
+  },
+
+  // Trio 3v3 Hub & Official Duo Interactions
+  getTrioHub: (cid: number, params: { region?: string; search?: string } = {}) => {
+    const sp = new URLSearchParams();
+    if (params.region) sp.set("region", params.region);
+    if (params.search) sp.set("search", params.search);
+    const qs = sp.toString();
+    return req<any>(`/api/careers/${cid}/trios${qs ? `?${qs}` : ""}`);
+  },
+  formUserTrio: (cid: number, payload: { partner1_id: number; partner2_id: number; role?: "camp" | "ranked" }) =>
+    req<{ accepted: boolean; trio_id?: number; reason: string }>(`/api/careers/${cid}/trios/form`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  setTrioLegend: (cid: number, slot: "user" | "partner1" | "partner2", legend_name: string) =>
+    req<{ accepted: boolean; legend?: string; reason: string }>(`/api/careers/${cid}/trios/legend`, {
+      method: "POST",
+      body: JSON.stringify({ slot, legend_name }),
+    }),
+  trainTrioComp: (cid: number) =>
+    req<any>(`/api/careers/${cid}/trios/train-comp`, { method: "POST" }),
+  getDuoInteractions: (cid: number) => req<any>(`/api/careers/${cid}/duos/interactions`),
+  respondDuoInteraction: (cid: number, interaction_id: number, choice: string) =>
+    req<{ ok: boolean; interaction_id: number; status: string; summary: string }>(
+      `/api/careers/${cid}/duos/interactions/${interaction_id}/respond`,
+      { method: "POST", body: JSON.stringify({ choice }) }
+    ),
 
   getDuoHub: (cid: number, params: { region?: string; search?: string }) => {
     const sp = new URLSearchParams();
@@ -190,6 +264,7 @@ export const api = {
     return req<{
       active_duo: any;
       user_duos?: any[];
+      duo_interactions?: any;
       candidates: Player[];
       weapon_tierlist: WeaponTierGroup[];
       meta_patch_label?: string;
@@ -363,6 +438,11 @@ export const api = {
     req<any>(`/api/careers/${cid}/org/duo-trials`, { method: "POST", body: JSON.stringify(payload) }),
   cancelOrgDuoTrial: (cid: number, trial_id: number) =>
     req<any>(`/api/careers/${cid}/org/duo-trials/${trial_id}`, { method: "DELETE" }),
+  renameOrgMember: (cid: number, target_player_id: number, new_name: string) =>
+    req<{ ok: boolean; player_id: number; old_name: string; new_name: string; tagged_name: string }>(
+      `/api/careers/${cid}/org/rename-member`,
+      { method: "PATCH", body: JSON.stringify({ target_player_id, new_name }) }
+    ),
 
   // Official Brawlhalla Public API Database Sync & Save-Safe GitHub Auto-Updater
   getDatabaseStatus: () => req<any>("/api/database/status"),

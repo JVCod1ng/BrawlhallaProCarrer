@@ -77,6 +77,14 @@ CREATE TABLE IF NOT EXISTS players (
     peak_elo_2v2        INTEGER NOT NULL DEFAULT 1700,
     elo_2v2_individual  INTEGER NOT NULL DEFAULT 1500,
     peak_elo_2v2_individual INTEGER NOT NULL DEFAULT 1500,
+    elo_3v3             INTEGER NOT NULL DEFAULT 1500,
+    peak_elo_3v3        INTEGER NOT NULL DEFAULT 1500,
+    wins_3v3            INTEGER NOT NULL DEFAULT 0,
+    losses_3v3          INTEGER NOT NULL DEFAULT 0,
+    titles_3v3          INTEGER NOT NULL DEFAULT 0,
+    circuit_points_3v3  INTEGER NOT NULL DEFAULT 0,
+    pr_score_3v3        REAL NOT NULL DEFAULT 0.0,
+    main_legend_xp      INTEGER NOT NULL DEFAULT 0,
     equipped_title      TEXT DEFAULT NULL,
     api_tier            TEXT DEFAULT NULL,
     stats_enriched      INTEGER NOT NULL DEFAULT 0,
@@ -230,6 +238,7 @@ CREATE TABLE IF NOT EXISTS tournament_entries (
     seed                INTEGER NOT NULL,
     player_id           INTEGER,
     duo_id              INTEGER,
+    trio_id             INTEGER,
     entry_name          TEXT NOT NULL,
     final_placement     INTEGER,
     prize_won           REAL NOT NULL DEFAULT 0.0,
@@ -253,8 +262,10 @@ CREATE TABLE IF NOT EXISTS series (
     entry2_id               INTEGER,
     p1_a_id                 INTEGER,
     p1_b_id                 INTEGER,
+    p1_c_id                 INTEGER,
     p2_a_id                 INTEGER,
     p2_b_id                 INTEGER,
+    p2_c_id                 INTEGER,
     score1                  INTEGER NOT NULL DEFAULT 0,
     score2                  INTEGER NOT NULL DEFAULT 0,
     winner_side             INTEGER,
@@ -287,8 +298,10 @@ CREATE TABLE IF NOT EXISTS games (
     duration_seconds    INTEGER NOT NULL DEFAULT 165,
     p1_a_legend         TEXT,
     p1_b_legend         TEXT,
+    p1_c_legend         TEXT,
     p2_a_legend         TEXT,
     p2_b_legend         TEXT,
+    p2_c_legend         TEXT,
     user_damage_dealt   REAL,
     user_damage_taken   REAL,
     user_kos            INTEGER,
@@ -513,6 +526,61 @@ CREATE TABLE IF NOT EXISTS friends (
 
 CREATE INDEX IF NOT EXISTS idx_player_titles_player ON player_titles(career_id, player_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_friends_career ON friends(career_id, is_online_today DESC);
+
+CREATE TABLE IF NOT EXISTS trios (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id           INTEGER NOT NULL,
+    player1_id          INTEGER NOT NULL,
+    player2_id          INTEGER NOT NULL,
+    player3_id          INTEGER NOT NULL,
+    team_name           TEXT NOT NULL,
+    region              TEXT NOT NULL DEFAULT 'BRZ',
+    p1_legend_3v3       TEXT DEFAULT NULL,
+    p2_legend_3v3       TEXT DEFAULT NULL,
+    p3_legend_3v3       TEXT DEFAULT NULL,
+    chemistry           INTEGER NOT NULL DEFAULT 55,
+    elo_3v3             INTEGER NOT NULL DEFAULT 1500,
+    peak_elo_3v3        INTEGER NOT NULL DEFAULT 1500,
+    md10_games          INTEGER NOT NULL DEFAULT 10,
+    md10_completed      INTEGER NOT NULL DEFAULT 1,
+    circuit_points      INTEGER NOT NULL DEFAULT 0,
+    wins                INTEGER NOT NULL DEFAULT 0,
+    losses              INTEGER NOT NULL DEFAULT 0,
+    pr_score            REAL NOT NULL DEFAULT 0.0,
+    pr_recent           REAL NOT NULL DEFAULT 0.0,
+    is_camp_trio        INTEGER NOT NULL DEFAULT 1,
+    is_active           INTEGER NOT NULL DEFAULT 1,
+    formed_week         INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
+    FOREIGN KEY (player1_id) REFERENCES players(id) ON DELETE CASCADE,
+    FOREIGN KEY (player2_id) REFERENCES players(id) ON DELETE CASCADE,
+    FOREIGN KEY (player3_id) REFERENCES players(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS duo_interactions (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id           INTEGER NOT NULL,
+    duo_id              INTEGER NOT NULL,
+    partner_id          INTEGER NOT NULL,
+    interaction_type    TEXT NOT NULL,
+    mood                TEXT NOT NULL DEFAULT 'focused',
+    title               TEXT NOT NULL,
+    message             TEXT NOT NULL,
+    mission_label       TEXT DEFAULT NULL,
+    progress_current    INTEGER NOT NULL DEFAULT 0,
+    progress_target     INTEGER NOT NULL DEFAULT 0,
+    status              TEXT NOT NULL DEFAULT 'pending',
+    payload_json        TEXT NOT NULL DEFAULT '{}',
+    event_date          TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
+    FOREIGN KEY (duo_id) REFERENCES duos(id) ON DELETE CASCADE,
+    FOREIGN KEY (partner_id) REFERENCES players(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_trios_career ON trios(career_id, is_active, elo_3v3 DESC);
+CREATE INDEX IF NOT EXISTS idx_trios_region ON trios(career_id, is_active, region, elo_3v3 DESC);
+CREATE INDEX IF NOT EXISTS idx_duo_interactions_career ON duo_interactions(career_id, status, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_players_career_elo1 ON players(career_id, elo_1v1 DESC);
 CREATE INDEX IF NOT EXISTS idx_players_career_region_elo ON players(career_id, region, elo_1v1 DESC);

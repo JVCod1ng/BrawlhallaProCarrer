@@ -14,6 +14,7 @@ from app.engine.org_manager import (
     create_user_org,
     get_user_org_dashboard,
     release_org_player,
+    rename_org_member,
     renew_org_player_contract,
     request_org_duo_trial,
     request_org_player_main_change,
@@ -86,6 +87,11 @@ class DuoTrialRequest(BaseModel):
     player2_id: int
     goal_type: str = Field(default="camp_top")  # camp_top | elo
     goal_target: int = Field(default=8)
+
+
+class RenameMemberRequest(BaseModel):
+    target_player_id: int
+    new_name: str = Field(..., min_length=2, max_length=32)
 
 
 @router.get("/org")
@@ -236,6 +242,17 @@ def cancel_duo_trial_endpoint(career_id: int, trial_id: int) -> dict:
     with get_conn() as conn:
         try:
             res = cancel_org_duo_trial(conn, career_id, trial_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, **res}
+
+
+@router.patch("/org/rename-member")
+def rename_org_member_endpoint(career_id: int, req: RenameMemberRequest) -> dict:
+    """Renames an ORG roster member (ideal to clean old clan tags after signing!)."""
+    with get_conn() as conn:
+        try:
+            res = rename_org_member(conn, career_id, req.target_player_id, req.new_name)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, **res}

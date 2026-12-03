@@ -462,7 +462,7 @@ def set_user_2v2_legend(conn: sqlite3.Connection, career_id: int, legend_name: s
         raise ValueError("Carreira não encontrada")
     uid = career["user_player_id"]
     duo = conn.execute(
-        "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) LIMIT 1",
+        "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) ORDER BY is_camp_duo DESC, id DESC LIMIT 1",
         (career_id, uid, uid),
     ).fetchone()
     if not duo:
@@ -488,7 +488,7 @@ def request_partner_2v2_legend(conn: sqlite3.Connection, career_id: int, request
     uid = career["user_player_id"]
     user = conn.execute("SELECT * FROM players WHERE id = ?", (uid,)).fetchone()
     duo = conn.execute(
-        "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) LIMIT 1",
+        "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) ORDER BY is_camp_duo DESC, id DESC LIMIT 1",
         (career_id, uid, uid),
     ).fetchone()
     if not duo:
@@ -564,7 +564,7 @@ def train_duo_comp_session(conn: sqlite3.Connection, career_id: int) -> dict:
     uid = career["user_player_id"]
     user = conn.execute("SELECT * FROM players WHERE id = ?", (uid,)).fetchone()
     duo = conn.execute(
-        "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) LIMIT 1",
+        "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?) ORDER BY is_camp_duo DESC, id DESC LIMIT 1",
         (career_id, uid, uid),
     ).fetchone()
     if not duo:
@@ -656,6 +656,16 @@ def get_legend_proficiency(conn: sqlite3.Connection, player_id: int, legend_name
     xp = int(row["xp"]) if row else 0
     games = int(row["games_played"]) if row else 0
     wins = int(row["wins"]) if row else 0
+    if xp == 0:
+        prow = conn.execute(
+            "SELECT main_legend, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp FROM players WHERE id = ?",
+            (player_id,),
+        ).fetchone()
+        if prow and normalize_legend(prow["main_legend"]) == leg:
+            fallback_xp = int(prow["main_xp"] or 0)
+            if fallback_xp <= 0 and int(prow["main_legend_level"] or 1) > 1:
+                fallback_xp = xp_required_for_level(int(prow["main_legend_level"]))
+            xp = max(xp, fallback_xp)
     lvl, into, span = legend_level_from_xp(xp)
     return {
         "legend_name": leg,
@@ -685,8 +695,17 @@ def award_legend_xp(
         "SELECT * FROM player_legend_xp WHERE player_id = ? AND legend_name = ?",
         (player_id, leg),
     ).fetchone()
-    old_xp = int(row["xp"]) if row else 0
-    old_lvl = int(row["level"]) if row else 1
+    prow = conn.execute(
+        "SELECT main_legend, secondary_legend, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp, account_level FROM players WHERE id = ?",
+        (player_id,),
+    ).fetchone()
+    is_main_leg = bool(prow and normalize_legend(prow["main_legend"]) == leg)
+    base_main_xp = int(prow["main_xp"] or 0) if is_main_leg else 0
+    if is_main_leg and base_main_xp <= 0 and int(prow["main_legend_level"] or 1) > 1:
+        base_main_xp = xp_required_for_level(int(prow["main_legend_level"]))
+
+    old_xp = max(int(row["xp"]) if row else 0, base_main_xp)
+    old_lvl, _, _ = legend_level_from_xp(old_xp)
     new_xp = old_xp + max(0, int(xp_gain))
     new_lvl, into, span = legend_level_from_xp(new_xp)
 
@@ -710,16 +729,12 @@ def award_legend_xp(
             (career_id, player_id, leg, new_xp, new_lvl, 1 if count_game else 0, 1 if (count_game and won) else 0),
         )
 
-    # Sync players.main_legend_level & account_level so User unlocks Golden Name right at Lv. 100!
-    prow = conn.execute(
-        "SELECT main_legend, secondary_legend, account_level FROM players WHERE id = ?",
-        (player_id,),
-    ).fetchone()
+    # Sync players.main_legend_xp, main_legend_level & account_level so User & NPCs unlock Golden Name at Lv. 100!
     if prow:
-        if normalize_legend(prow["main_legend"]) == leg:
+        if is_main_leg:
             conn.execute(
-                "UPDATE players SET main_legend_level = MAX(main_legend_level, ?) WHERE id = ?",
-                (new_lvl, player_id),
+                "UPDATE players SET main_legend_xp = MAX(COALESCE(main_legend_xp, 0), ?), main_legend_level = MAX(main_legend_level, ?) WHERE id = ?",
+                (new_xp, new_lvl, player_id),
             )
         elif normalize_legend(prow["secondary_legend"]) == leg:
             conn.execute(

@@ -105,28 +105,63 @@ def perform_ranked_split_reset(
     new_u_ind2 = _soft_reset_elo_60(old_ind2)
 
     # Bulk soft-reset ALL 45,000+ players in ONE fast SQL UPDATE!
+    # Peak ELO resets cleanly per Split (NPCs -> new split baseline; User -> 0 during MD10!)
     conn.execute(
         """
         UPDATE players
         SET elo_1v1 = MAX(1050, CAST(ROUND(1000 + MAX(0, elo_1v1 - 1000) * 0.40) AS INTEGER)),
+            peak_elo_1v1 = CASE
+                WHEN is_user = 1 THEN 0
+                ELSE MAX(1050, CAST(ROUND(1000 + MAX(0, elo_1v1 - 1000) * 0.40) AS INTEGER))
+            END,
             elo_2v2 = MAX(1050, CAST(ROUND(1000 + MAX(0, elo_2v2 - 1000) * 0.40) AS INTEGER)),
+            peak_elo_2v2 = CASE
+                WHEN is_user = 1 THEN 0
+                ELSE MAX(1050, CAST(ROUND(1000 + MAX(0, elo_2v2 - 1000) * 0.40) AS INTEGER))
+            END,
             elo_2v2_individual = MAX(1050, CAST(ROUND(1000 + MAX(0, COALESCE(elo_2v2_individual, elo_2v2, 1500) - 1000) * 0.40) AS INTEGER)),
-            wins_1v1 = 0, losses_1v1 = 0, wins_2v2 = 0, losses_2v2 = 0
+            peak_elo_2v2_individual = MAX(1050, CAST(ROUND(1000 + MAX(0, COALESCE(elo_2v2_individual, elo_2v2, 1500) - 1000) * 0.40) AS INTEGER)),
+            elo_3v3 = MAX(1050, CAST(ROUND(1000 + MAX(0, COALESCE(elo_3v3, 1500) - 1000) * 0.40) AS INTEGER)),
+            peak_elo_3v3 = CASE
+                WHEN is_user = 1 THEN 0
+                ELSE MAX(1050, CAST(ROUND(1000 + MAX(0, COALESCE(elo_3v3, 1500) - 1000) * 0.40) AS INTEGER))
+            END,
+            wins_1v1 = 0, losses_1v1 = 0, wins_2v2 = 0, losses_2v2 = 0, wins_3v3 = 0, losses_3v3 = 0
         WHERE career_id = ?
         """,
         (career_id,),
     )
-    # Soft-reset ALL duos; user's duos also re-enter MD10 (0/10)!
+    # Soft-reset ALL duos; user's duos re-enter MD10 (0/10) with Peak ELO reset to 0 until calibrated!
     conn.execute(
         """
         UPDATE duos
         SET elo_2v2 = MAX(1050, CAST(ROUND(1000 + MAX(0, elo_2v2 - 1000) * 0.40) AS INTEGER)),
+            peak_elo_2v2 = CASE
+                WHEN (player1_id = ? OR player2_id = ?) THEN 0
+                ELSE MAX(1050, CAST(ROUND(1000 + MAX(0, elo_2v2 - 1000) * 0.40) AS INTEGER))
+            END,
             wins = 0, losses = 0,
             md10_games = CASE WHEN (player1_id = ? OR player2_id = ?) THEN 0 ELSE 10 END,
             md10_completed = CASE WHEN (player1_id = ? OR player2_id = ?) THEN 0 ELSE 1 END
         WHERE career_id = ? AND is_active = 1
         """,
-        (uid, uid, uid, uid, career_id),
+        (uid, uid, uid, uid, uid, uid, career_id),
+    )
+    # Soft-reset ALL 3v3 trios; user's trios re-enter MD10 (0/10) with Peak ELO reset to 0!
+    conn.execute(
+        """
+        UPDATE trios
+        SET elo_3v3 = MAX(1050, CAST(ROUND(1000 + MAX(0, elo_3v3 - 1000) * 0.40) AS INTEGER)),
+            peak_elo_3v3 = CASE
+                WHEN (player1_id = ? OR player2_id = ? OR player3_id = ?) THEN 0
+                ELSE MAX(1050, CAST(ROUND(1000 + MAX(0, elo_3v3 - 1000) * 0.40) AS INTEGER))
+            END,
+            wins = 0, losses = 0,
+            md10_games = CASE WHEN (player1_id = ? OR player2_id = ? OR player3_id = ?) THEN 0 ELSE 10 END,
+            md10_completed = CASE WHEN (player1_id = ? OR player2_id = ? OR player3_id = ?) THEN 0 ELSE 1 END
+        WHERE career_id = ? AND is_active = 1
+        """,
+        (uid, uid, uid, uid, uid, uid, uid, uid, uid, career_id),
     )
 
     new_split = int(career["ranked_split"] or 1) + 1
@@ -230,8 +265,8 @@ def launch_single_tournament(
 
     t_name = ev["name"]
     banner = ev["banner_image"]
-    prize = ev["prize_1v1"] if mode == "1v1" else ev["prize_2v2"]
-    target_size = ev["size_1v1"] if mode == "1v1" else ev["size_2v2_duos"]
+    prize = ev["prize_1v1"] if mode == "1v1" else (ev.get("prize_3v3", 10000.0) if mode == "3v3" else ev["prize_2v2"])
+    target_size = ev["size_1v1"] if mode == "1v1" else (ev.get("size_3v3_trios", 32) if mode == "3v3" else ev["size_2v2_duos"])
     variant = ev.get("variant", "standard")
     edition = int(ev["edition_number"])
 
@@ -254,6 +289,10 @@ def launch_single_tournament(
 
     if mode == "1v1":
         entries_by_seed = _seed_1v1_entries(
+            conn, career, tid, ev["scope"], ev["tier"], target_size, active_region, include_user=include_user
+        )
+    elif mode == "3v3":
+        entries_by_seed = _seed_3v3_entries(
             conn, career, tid, ev["scope"], ev["tier"], target_size, active_region, include_user=include_user
         )
     else:
@@ -324,8 +363,8 @@ def send_date_tournament_invites(
     variant_notes = {
         "kung_foot": " • Modo Especial: KUNG FOOT 2v2 (Kung Foot Arena — 5 gols)",
         "brawlball": " • Modo Especial: BRAWLBALL 2v2 (Brawlball Arena — 5 gols)",
-        "triples": " • Modo Especial: TRIPLES CHAMPIONSHIP (Formato Equipes)",
-        "crew_battle": " • Modo Especial: CREW BATTLE (Formato Crew Stock MD5)",
+        "triples": " • Modo Especial: TRIPLES 3v3 PADRÃO (3x3 em Equipes)",
+        "crew_battle": " • Modo Especial: 3v3 CREW BATTLE (Formato Crew Stock MD5)",
     }
 
     for ev in day_events:
@@ -351,12 +390,16 @@ def send_date_tournament_invites(
             if already_t or already_msg:
                 continue
 
-            prize = ev["prize_1v1"] if mode == "1v1" else ev["prize_2v2"]
-            target_size = ev["size_1v1"] if mode == "1v1" else ev["size_2v2_duos"]
+            prize = ev["prize_1v1"] if mode == "1v1" else (ev.get("prize_3v3", 10000.0) if mode == "3v3" else ev["prize_2v2"])
+            target_size = ev["size_1v1"] if mode == "1v1" else (ev.get("size_3v3_trios", 32) if mode == "3v3" else ev["size_2v2_duos"])
             players_label = (
                 f"{target_size} jogadores"
                 if mode == "1v1"
-                else f"{target_size * 2} jogadores ({target_size} duplas)"
+                else (
+                    f"{target_size * 3} jogadores ({target_size} trios)"
+                    if mode == "3v3"
+                    else f"{target_size * 2} jogadores ({target_size} duplas)"
+                )
             )
             fmt_label = "Double Elimination" if ev["format"] == "double_elimination" else "Single Elimination"
             region_tag = active_region if ev["scope"] == "regional" else "GLOBAL"
@@ -808,6 +851,181 @@ def _seed_2v2_entries(
     return {r["seed"]: r["id"] for r in rows}
 
 
+def _seed_3v3_entries(
+    conn: sqlite3.Connection,
+    career: sqlite3.Row,
+    tournament_id: int,
+    scope: str,
+    tier: str,
+    target_trios: int,
+    active_region: str,
+    include_user: bool = True,
+) -> dict[int, int]:
+    """Selects 3v3 tournament field (Standard 3v3 & 3v3 Crew Battle) seeded by Power Ranking (PR)!"""
+    career_id = career["id"]
+    user_id = career["user_player_id"]
+
+    user_trio = (
+        conn.execute(
+            """
+            SELECT id, team_name, elo_3v3, pr_score, player1_id, player2_id, player3_id FROM trios
+            WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+            ORDER BY is_camp_trio DESC, elo_3v3 DESC, id DESC LIMIT 1
+            """,
+            (career_id, user_id, user_id, user_id),
+        ).fetchone()
+        if include_user
+        else None
+    )
+
+    need_npc = (target_trios - 1) if user_trio else target_trios
+    if scope == "regional":
+        trios_rows = list(
+            conn.execute(
+                """
+                SELECT t.id, t.team_name, t.elo_3v3, t.pr_score, t.player1_id, t.player2_id, t.player3_id
+                FROM trios t
+                WHERE t.career_id = ? AND t.is_active = 1 AND t.region = ?
+                  AND t.player1_id != ? AND t.player2_id != ? AND t.player3_id != ?
+                ORDER BY t.pr_score DESC, t.elo_3v3 DESC
+                LIMIT ?
+                """,
+                (career_id, active_region, user_id, user_id, user_id, need_npc * 2),
+            ).fetchall()
+        )
+    else:
+        trios_rows = list(
+            conn.execute(
+                """
+                SELECT t.id, t.team_name, t.elo_3v3, t.pr_score, t.player1_id, t.player2_id, t.player3_id
+                FROM trios t
+                WHERE t.career_id = ? AND t.is_active = 1
+                  AND t.player1_id != ? AND t.player2_id != ? AND t.player3_id != ?
+                ORDER BY t.pr_score DESC, t.elo_3v3 DESC
+                LIMIT ?
+                """,
+                (career_id, user_id, user_id, user_id, need_npc * 2),
+            ).fetchall()
+        )
+
+    used_pids: set[int] = set()
+    if user_trio:
+        used_pids.update([user_trio["player1_id"], user_trio["player2_id"], user_trio["player3_id"]])
+
+    picked: list[dict] = []
+    for t in trios_rows:
+        t_set = {t["player1_id"], t["player2_id"], t["player3_id"]}
+        if not (t_set & used_pids):
+            picked.append(
+                {"id": t["id"], "team_name": t["team_name"], "elo_3v3": t["elo_3v3"], "pr_score": float(t["pr_score"] or 0.0)}
+            )
+            used_pids.update(t_set)
+            if len(picked) >= need_npc:
+                break
+
+    if len(picked) < need_npc:
+        missing = need_npc - len(picked)
+        solo_pool = conn.execute(
+            """
+            SELECT id, name, elo_1v1, pr_score_1v1, region FROM players
+            WHERE career_id = ? AND is_user = 0 AND (? != 'regional' OR region = ?)
+            ORDER BY pr_score_1v1 DESC, elo_1v1 DESC LIMIT ?
+            """,
+            (career_id, scope, active_region, missing * 3 + 120),
+        ).fetchall()
+        free_solos = [r for r in solo_pool if r["id"] not in used_pids]
+        temp_rows = []
+        for i in range(0, min(len(free_solos) - 2, missing * 3), 3):
+            a, b, c = free_solos[i], free_solos[i + 1], free_solos[i + 2]
+            avg_e = round((a["elo_1v1"] + b["elo_1v1"] + c["elo_1v1"]) / 3.0)
+            avg_pr = round((float(a["pr_score_1v1"] or 0) + float(b["pr_score_1v1"] or 0) + float(c["pr_score_1v1"] or 0)) / 3.0, 1)
+            temp_rows.append(
+                (
+                    career_id, a["id"], b["id"], c["id"],
+                    f"{a['name']} / {b['name']} / {c['name']}",
+                    active_region if scope == "regional" else a["region"],
+                    60, avg_e, avg_e, 10, 1, 0, 0, avg_pr, 0, 0, career["week"],
+                )
+            )
+        if temp_rows:
+            cur_max = conn.execute("SELECT COALESCE(MAX(id), 0) FROM trios").fetchone()[0]
+            conn.executemany(
+                """
+                INSERT INTO trios (
+                    career_id, player1_id, player2_id, player3_id, team_name, region,
+                    chemistry, elo_3v3, peak_elo_3v3, md10_games, md10_completed,
+                    wins, losses, pr_score, is_camp_trio, is_active, formed_week
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                temp_rows,
+            )
+            for nt in conn.execute("SELECT id, team_name, elo_3v3, pr_score FROM trios WHERE id > ? ORDER BY id ASC", (cur_max,)).fetchall():
+                picked.append(
+                    {"id": nt["id"], "team_name": nt["team_name"], "elo_3v3": nt["elo_3v3"], "pr_score": float(nt["pr_score"] or 0.0)}
+                )
+
+    total_avail = len(picked) + (1 if user_trio else 0)
+    actual_size = 8
+    while actual_size * 2 <= total_avail and actual_size < target_trios:
+        actual_size *= 2
+
+    field = picked[: (actual_size - 1 if user_trio else actual_size)]
+    if user_trio:
+        field.append(
+            {
+                "id": user_trio["id"],
+                "team_name": user_trio["team_name"],
+                "elo_3v3": user_trio["elo_3v3"],
+                "pr_score": float(user_trio["pr_score"] or 0.0),
+            }
+        )
+    field.sort(key=lambda t: (float(t["pr_score"] or 0.0), int(t["elo_3v3"])), reverse=True)
+
+    conn.executemany(
+        "INSERT INTO tournament_entries (tournament_id, seed, trio_id, entry_name) VALUES (?, ?, ?, ?)",
+        [(tournament_id, seed, t["id"], t["team_name"]) for seed, t in enumerate(field, start=1)],
+    )
+    rows = conn.execute(
+        "SELECT id, seed FROM tournament_entries WHERE tournament_id = ? ORDER BY seed ASC",
+        (tournament_id,),
+    ).fetchall()
+    return {r["seed"]: r["id"] for r in rows}
+
+
+def _ensure_user_ranked_trio(
+    conn: sqlite3.Connection,
+    career: sqlite3.Row,
+    user: sqlite3.Row,
+    trio_id: Optional[int] = None,
+) -> sqlite3.Row:
+    career_id = career["id"]
+    uid = user["id"]
+    if trio_id is not None:
+        trow = conn.execute(
+            """
+            SELECT * FROM trios
+            WHERE id = ? AND career_id = ? AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+            """,
+            (int(trio_id), career_id, uid, uid, uid),
+        ).fetchone()
+        if trow:
+            if not trow["is_active"]:
+                conn.execute("UPDATE trios SET is_active = 1 WHERE id = ?", (trow["id"],))
+                trow = conn.execute("SELECT * FROM trios WHERE id = ?", (trow["id"],)).fetchone()
+            return trow
+    trow = conn.execute(
+        """
+        SELECT * FROM trios
+        WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+        ORDER BY is_camp_trio DESC, id DESC LIMIT 1
+        """,
+        (career_id, uid, uid, uid),
+    ).fetchone()
+    if not trow:
+        raise ValueError("Você precisa de um Trio 3v3 ativo na aba Trio 3v3 para jogar Ranked 3v3!")
+    return trow
+
+
 def _ensure_user_ranked_duo(
     conn: sqlite3.Connection,
     career: sqlite3.Row,
@@ -852,7 +1070,7 @@ def _ensure_user_ranked_duo(
                 career_id, player1_id, player2_id, team_name, region,
                 chemistry, elo_2v2, peak_elo_2v2, api_tier,
                 md10_games, md10_completed, wins, losses, is_camp_duo, is_active, formed_week
-            ) VALUES (?, ?, ?, ?, ?, ?, 1500, 1500, NULL, 0, 0, 0, 0, 0, 1, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, 1500, 0, NULL, 0, 0, 0, 0, 0, 1, ?)
             """,
             (career_id, uid, pid, f"{user['name']} & {partner['name']}", user["region"], start_chem, career["week"]),
         )
@@ -877,11 +1095,12 @@ def create_ranked_series(
     mode: str = "1v1",
     best_of: int = 1,
     partner_id: Optional[int] = None,
+    trio_id: Optional[int] = None,
 ) -> int:
     """
-    Creates a Ranked 1v1 OR Ranked 2v2 match (NO Map Striking! Daily cap: 20 games/day):
+    Creates a Ranked 1v1, Ranked 2v2 OR Ranked 3v3 match (NO Map Striking! Daily cap: 20 games/day):
       - Supports queueing 2v2 with ANY active partner / Friend via `partner_id` (each pair keeps its own ELO & MD10!)
-      - 2v2 Matchmaking strictly uses the average of both players' Individual 2v2 ELO!
+      - Supports queueing 3v3 with ANY active Trio via `trio_id`!
     """
     career = conn.execute("SELECT * FROM careers WHERE id = ?", (career_id,)).fetchone()
     if (career["ranked_matches_this_week"] or 0) >= DAILY_RANKED_LIMIT:
@@ -890,7 +1109,63 @@ def create_ranked_series(
     user = conn.execute("SELECT * FROM players WHERE id = ?", (career["user_player_id"],)).fetchone()
     bo = 3 if best_of == 3 else 1
 
-    if mode == "2v2":
+    if mode == "3v3":
+        user_trio = _ensure_user_ranked_trio(conn, career, user, trio_id=trio_id)
+        u_pids = [user_trio["player1_id"], user_trio["player2_id"], user_trio["player3_id"]]
+        # Put user first so p1_a_id is always user
+        partners_3 = [pid for pid in u_pids if pid != user["id"]]
+        p1a_id, p1b_id, p1c_id = user["id"], partners_3[0], partners_3[1]
+        mmr_rows = conn.execute(
+            "SELECT COALESCE(elo_3v3, elo_1v1, 1500) AS e3 FROM players WHERE id IN (?, ?, ?)",
+            (p1a_id, p1b_id, p1c_id),
+        ).fetchall()
+        team_mmr = round(sum(r["e3"] for r in mmr_rows) / max(1, len(mmr_rows)))
+        opp_trios = conn.execute(
+            """
+            SELECT t.* FROM trios t
+            WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ? AND t.region = ?
+              AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
+              AND t.elo_3v3 BETWEEN ? AND ?
+            ORDER BY RANDOM() LIMIT 12
+            """,
+            (
+                career_id, user_trio["id"], career["region"],
+                p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
+                team_mmr - 320, team_mmr + 320,
+            ),
+        ).fetchall()
+        if not opp_trios:
+            opp_trios = conn.execute(
+                """
+                SELECT t.* FROM trios t
+                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ?
+                  AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
+                ORDER BY ABS(t.elo_3v3 - ?) ASC LIMIT 10
+                """,
+                (
+                    career_id, user_trio["id"],
+                    p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
+                    team_mmr,
+                ),
+            ).fetchall()
+        chosen_trio = random.choice(opp_trios)
+        md10_tag = f" • MD10 ({user_trio['md10_games'] + 1}/10)" if not user_trio["md10_completed"] else ""
+        label = f"Ranked 3v3{' (MD3)' if bo == 3 else ''}{md10_tag}"
+        cur = conn.execute(
+            """
+            INSERT INTO series (
+                tournament_id, career_id, mode, bracket_section, round_num,
+                match_order, round_label, best_of,
+                p1_a_id, p1_b_id, p1_c_id, p2_a_id, p2_b_id, p2_c_id, status, involves_user
+            ) VALUES (NULL, ?, '3v3', 'ranked', 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', 1)
+            """,
+            (
+                career_id, label, bo,
+                p1a_id, p1b_id, p1c_id,
+                chosen_trio["player1_id"], chosen_trio["player2_id"], chosen_trio["player3_id"],
+            ),
+        )
+    elif mode == "2v2":
         user_duo = _ensure_user_ranked_duo(conn, career, user, partner_id=partner_id)
         p_id = user_duo["player2_id"] if user_duo["player1_id"] == user["id"] else user_duo["player1_id"]
         partner = conn.execute(
@@ -1006,11 +1281,11 @@ def spam_ranked_session(
     mode: str = "1v1",
     partner_id: Optional[int] = None,
     count: Optional[int] = None,
+    trio_id: Optional[int] = None,
 ) -> dict:
     """
-    "Spammar Ranked": simulates the ENTIRE remaining daily Ranked limit (or `count`) in a single batch,
-    returning a rich per-match list with opponent, DMG dealt/taken, KOs, Team/1v1 ELO delta,
-    and post-match Individual 2v2 ELO changes!
+    "Spammar Ranked": simulates the ENTIRE remaining daily Ranked limit (or `count`) in a single batch
+    for 1v1, 2v2 OR 3v3!
     """
     from app.data.legends import legend_portrait_url
     from app.engine.brackets import record_game_and_advance
@@ -1029,7 +1304,11 @@ def spam_ranked_session(
     uid = career["user_player_id"]
     u_start = conn.execute("SELECT * FROM players WHERE id = ?", (uid,)).fetchone()
     duo_before = None
-    if mode == "2v2":
+    trio_before = None
+    if mode == "3v3":
+        trio_before = _ensure_user_ranked_trio(conn, career, u_start, trio_id=trio_id)
+        elo_before = int(trio_before["elo_3v3"])
+    elif mode == "2v2":
         duo_before = _ensure_user_ranked_duo(conn, career, u_start, partner_id=partner_id)
         elo_before = int(duo_before["elo_2v2"])
     else:
@@ -1047,7 +1326,7 @@ def spam_ranked_session(
     last_leg_xp = None
 
     for idx in range(1, to_play + 1):
-        sid = create_ranked_series(conn, career_id, mode=mode, best_of=1, partner_id=partner_id)
+        sid = create_ranked_series(conn, career_id, mode=mode, best_of=1, partner_id=partner_id, trio_id=trio_id)
         s_row = conn.execute("SELECT * FROM series WHERE id = ?", (sid,)).fetchone()
         sim = simulate_single_game(conn, s_row, 1, user_energy=int(career["energy"] or 85), rng=rng)
         res = record_game_and_advance(
@@ -1059,8 +1338,10 @@ def spam_ranked_session(
             duration_seconds=sim.duration_seconds,
             p1_a_legend=sim.p1_a_legend,
             p1_b_legend=sim.p1_b_legend,
+            p1_c_legend=sim.p1_c_legend,
             p2_a_legend=sim.p2_a_legend,
             p2_b_legend=sim.p2_b_legend,
+            p2_c_legend=sim.p2_c_legend,
             user_damage_dealt=sim.user_damage_dealt,
             user_damage_taken=sim.user_damage_taken,
             user_kos=sim.user_kos,
@@ -1082,7 +1363,8 @@ def spam_ranked_session(
         if res.get("legend_xp"):
             last_leg_xp = res["legend_xp"]
 
-        opp_ids = [x for x in (s_row["p2_a_id"], s_row["p2_b_id"]) if x]
+        p2c_val = s_row["p2_c_id"] if "p2_c_id" in s_row.keys() else None
+        opp_ids = [x for x in (s_row["p2_a_id"], s_row["p2_b_id"], p2c_val) if x]
         opp_rows = conn.execute(
             f"""
             SELECT p.id, p.name, p.elo_1v1, p.main_legend, o.name AS org_name, o.tag AS org_tag
@@ -1091,7 +1373,8 @@ def spam_ranked_session(
             """,
             opp_ids,
         ).fetchall()
-        opp_label = " & ".join(format_tagged_name(o["name"], o["org_name"], o["org_tag"]) for o in opp_rows) if opp_rows else "Adversário"
+        sep = " / " if mode == "3v3" else " & "
+        opp_label = sep.join(format_tagged_name(o["name"], o["org_name"], o["org_tag"]) for o in opp_rows) if opp_rows else "Adversário"
         opp_portrait = legend_portrait_url(sim.p2_a_legend or (opp_rows[0]["main_legend"] if opp_rows else "Orion"))
         opp_elo = opp_rows[0]["elo_1v1"] if opp_rows else 1500
 
@@ -1117,7 +1400,7 @@ def spam_ranked_session(
                 "kos": sim.user_kos,
                 "falls": sim.user_falls,
                 "elo_delta": int(res["elo_delta_user"] or 0),
-                "md10_games": res.get("md10_games") if mode == "2v2" else res.get("md10_1v1_games"),
+                "md10_games": res.get("md10_games") if mode in ("2v2", "3v3") else res.get("md10_1v1_games"),
                 "md10_just_completed": bool(res.get("md10_just_completed") or res.get("md10_1v1_just_completed")),
                 "player_stats": sim.player_stats,
                 "post_match_2v2_individual": res.get("post_match_2v2_individual"),
@@ -1127,7 +1410,11 @@ def spam_ranked_session(
         )
 
     u_after = conn.execute("SELECT elo_1v1, COALESCE(elo_2v2_individual, elo_2v2, 1500) AS ind2 FROM players WHERE id = ?", (uid,)).fetchone()
-    if mode == "2v2" and duo_before:
+    if mode == "3v3" and trio_before:
+        trio_after = conn.execute("SELECT elo_3v3, team_name, md10_games, md10_completed FROM trios WHERE id = ?", (trio_before["id"],)).fetchone()
+        elo_after = int(trio_after["elo_3v3"])
+        team_name = trio_after["team_name"]
+    elif mode == "2v2" and duo_before:
         duo_after = conn.execute("SELECT elo_2v2, team_name, md10_games, md10_completed FROM duos WHERE id = ?", (duo_before["id"],)).fetchone()
         elo_after = int(duo_after["elo_2v2"])
         team_name = duo_after["team_name"]
@@ -1158,19 +1445,22 @@ def spam_ranked_session(
 
 
 def _spawn_rematch_series(conn: sqlite3.Connection, orig: sqlite3.Row) -> int:
-    base_label = (orig["round_label"] or ("Ranked 2v2" if orig["mode"] == "2v2" else "Ranked 1v1")).replace(" • REVANCHE", "")
+    default_lbl = "Ranked 3v3" if orig["mode"] == "3v3" else ("Ranked 2v2" if orig["mode"] == "2v2" else "Ranked 1v1")
+    base_label = (orig["round_label"] or default_lbl).replace(" • REVANCHE", "")
     new_label = f"{base_label} • REVANCHE"
+    p1c = orig["p1_c_id"] if "p1_c_id" in orig.keys() else None
+    p2c = orig["p2_c_id"] if "p2_c_id" in orig.keys() else None
     cur = conn.execute(
         """
         INSERT INTO series (
             tournament_id, career_id, mode, bracket_section, round_num,
             match_order, round_label, best_of,
-            p1_a_id, p1_b_id, p2_a_id, p2_b_id, status, involves_user, is_rematch
-        ) VALUES (NULL, ?, ?, 'ranked', 1, 1, ?, ?, ?, ?, ?, ?, 'ready', 1, 1)
+            p1_a_id, p1_b_id, p1_c_id, p2_a_id, p2_b_id, p2_c_id, status, involves_user, is_rematch
+        ) VALUES (NULL, ?, ?, 'ranked', 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', 1, 1)
         """,
         (
             orig["career_id"], orig["mode"], new_label, orig["best_of"],
-            orig["p1_a_id"], orig["p1_b_id"], orig["p2_a_id"], orig["p2_b_id"],
+            orig["p1_a_id"], orig["p1_b_id"], p1c, orig["p2_a_id"], orig["p2_b_id"], p2c,
         ),
     )
     new_sid = cur.lastrowid
@@ -1438,10 +1728,11 @@ def advance_day(
         if next_d.year > curr_d.year:
             season_rolled = True
             conn.execute(
-                "UPDATE players SET circuit_points_1v1 = 0, circuit_points_2v2 = 0 WHERE career_id = ?",
+                "UPDATE players SET circuit_points_1v1 = 0, circuit_points_2v2 = 0, circuit_points_3v3 = 0 WHERE career_id = ?",
                 (career_id,),
             )
             conn.execute("UPDATE duos SET circuit_points = 0 WHERE career_id = ?", (career_id,))
+            conn.execute("UPDATE trios SET circuit_points = 0 WHERE career_id = ?", (career_id,))
             conn.execute(
                 """
                 INSERT INTO news_feed (career_id, season, week, event_date, headline, summary, tag, created_at)
@@ -1491,10 +1782,12 @@ def advance_day(
                 conn, career_id, reset_key, reset_label, iso_str, new_season, new_week, now
             )
 
-        # Refresh FACEIT-style Friends daily Online/Offline status & occasional 2v2 invites!
+        # Refresh FACEIT-style Friends daily Online/Offline status & Official Camp Duo Interactions!
         if step == max_steps or max_steps <= 3:
             from app.engine.profiles import refresh_daily_friends_status
             refresh_daily_friends_status(conn, career_id, iso_str, send_inbox_invite=True)
+            from app.engine.duo_interactions import maybe_trigger_daily_duo_interaction
+            maybe_trigger_daily_duo_interaction(conn, career_id, iso_str, rng=rng)
 
         # Monday = Weekly Settlement + Full Living World Tick + Career Offers
         if next_d.weekday() == 0:

@@ -37,10 +37,13 @@ export interface WeaponTierGroup {
 export interface CompSynergyInfo {
   legend_a: string;
   legend_b: string;
+  legend_c?: string;
   legend_a_portrait: string;
   legend_b_portrait: string;
+  legend_c_portrait?: string;
   weapons_a: Array<{ name: string; tier: string; color: string }>;
   weapons_b: Array<{ name: string; tier: string; color: string }>;
+  weapons_c?: Array<{ name: string; tier: string; color: string }>;
   meta_score: number;
   comp_tier: string;
   label: string;
@@ -159,7 +162,7 @@ export interface SpamRankedMatchItem {
 
 export interface SpamRankedSessionResult {
   ok: boolean;
-  mode: "1v1" | "2v2";
+  mode: "1v1" | "2v2" | "3v3";
   team_name?: string | null;
   games_played: number;
   wins: number;
@@ -243,6 +246,8 @@ export interface RankedOverviewData {
       is_camp_duo?: boolean;
     }
   >;
+  active_trio?: any | null;
+  user_3v3_trios?: any[];
   active_ranked_series: Array<SeriesSummary & { user_side: number; user_won: boolean | null }>;
   legend_xp_list: LegendXpInfo[];
   recent_ranked: Array<
@@ -849,6 +854,7 @@ export interface DashboardData {
   career: CareerSummary;
   user: Player;
   active_duo: ActiveDuo | null;
+  duo_interactions?: any;
   active_contract: Contract | null;
   active_sponsors: Sponsor[];
   active_series: SeriesSummary[];

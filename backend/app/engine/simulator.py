@@ -1,4 +1,4 @@
-"""Match & Series simulation engine (1v1 & 2v2) integrating Same-Org Synergy, 2v2 Weapon Meta/Comp Mastery & Legend XP Proficiency."""
+"""Match & Series simulation engine (1v1, 2v2 & 3v3) integrating Same-Org Synergy, Weapon Meta/Comp Mastery & Legend XP Proficiency."""
 
 from dataclasses import dataclass, field
 import math
@@ -33,6 +33,8 @@ class SimulatedGameResult:
     user_suicides: int
     opp_damage_dealt: float
     player_stats: list[dict] = field(default_factory=list)
+    p1_c_legend: Optional[str] = None
+    p2_c_legend: Optional[str] = None
 
 
 def _player_power_1v1(p: sqlite3.Row, is_clutch_game: bool, energy: int = 85, leg_bonus: float = 0.0) -> float:
@@ -76,6 +78,36 @@ def _duo_power_2v2(
     return (single(pa) + single(pb)) / 2.0 + chem_mod + org_synergy_bonus + comp_mod + leg_bonus_avg
 
 
+def _trio_power_3v3(
+    players: list[sqlite3.Row],
+    chemistry: int,
+    is_clutch_game: bool,
+    user_energy: int = 85,
+    comp_mod: float = 0.0,
+    leg_bonus_avg: float = 0.0,
+) -> float:
+    def single(p: sqlite3.Row) -> float:
+        e_mod = (user_energy - 70) * 0.05 if p["is_user"] else 0.0
+        return (
+            p["overall"] * 0.34
+            + p["teamplay"] * 0.27
+            + p["neutral"] * 0.15
+            + p["punish"] * 0.14
+            + p["mental"] * (0.15 if is_clutch_game else 0.10)
+            + (p["form"] - 75) * 0.08
+            + e_mod
+        )
+
+    chem_mod = (chemistry - 55) * 0.14
+    orgs = [p["organization_id"] for p in players if p["organization_id"]]
+    org_bonus = 0.0
+    if len(orgs) == 3 and len(set(orgs)) == 1:
+        org_bonus = 3.2
+    elif len(orgs) >= 2 and len(set(orgs)) < len(orgs):
+        org_bonus = 1.6
+    return (sum(single(p) for p in players) / max(1, len(players))) + chem_mod + org_bonus + comp_mod + leg_bonus_avg
+
+
 def _win_probability(power_1: float, power_2: float) -> float:
     diff = power_1 - power_2
     return 1.0 / (1.0 + math.exp(-diff / 7.2))
@@ -108,15 +140,60 @@ def simulate_single_game(
 
     p1a = load_player(series_row["p1_a_id"])
     p1b = load_player(series_row["p1_b_id"])
+    p1c = load_player(series_row["p1_c_id"]) if "p1_c_id" in series_row.keys() else None
     p2a = load_player(series_row["p2_a_id"])
     p2b = load_player(series_row["p2_b_id"])
+    p2c = load_player(series_row["p2_c_id"]) if "p2_c_id" in series_row.keys() else None
 
     p1a_leg = _pick_legend(p1a, s1 < s2, rng) if p1a else "Bödvar"
     p1b_leg = _pick_legend(p1b, s1 < s2, rng) if p1b else None
+    p1c_leg = _pick_legend(p1c, s1 < s2, rng) if p1c else None
     p2a_leg = _pick_legend(p2a, s2 < s1, rng) if p2a else "Orion"
     p2b_leg = _pick_legend(p2b, s2 < s1, rng) if p2b else None
+    p2c_leg = _pick_legend(p2c, s2 < s1, rng) if p2c else None
 
-    if mode == "2v2" and p1a and p1b and p2a and p2b:
+    if mode == "3v3" and p1a and p1b and p1c and p2a and p2b and p2c:
+        from app.engine.trios import evaluate_trio_comp, resolve_trio_3v3_legends
+
+        def load_trio_info(pa: sqlite3.Row, pb: sqlite3.Row, pc: sqlite3.Row) -> tuple[int, str, str, str, float]:
+            trow = conn.execute(
+                """
+                SELECT * FROM trios
+                WHERE career_id = ?
+                  AND player1_id IN (?, ?, ?) AND player2_id IN (?, ?, ?) AND player3_id IN (?, ?, ?)
+                ORDER BY is_active DESC, id DESC LIMIT 1
+                """,
+                (
+                    series_row["career_id"],
+                    pa["id"], pb["id"], pc["id"],
+                    pa["id"], pb["id"], pc["id"],
+                    pa["id"], pb["id"], pc["id"],
+                ),
+            ).fetchone()
+            if not trow:
+                comp = evaluate_trio_comp(conn, series_row["career_id"], pa["main_legend"], pb["main_legend"], pc["main_legend"])
+                return 55, pa["main_legend"], pb["main_legend"], pc["main_legend"], comp_synergy_sim_modifier(comp["meta_score"], 55)
+            l1, l2, l3 = resolve_trio_3v3_legends(conn, trow)
+            lmap = {trow["player1_id"]: l1, trow["player2_id"]: l2, trow["player3_id"]: l3}
+            la, lb, lc = lmap.get(pa["id"], pa["main_legend"]), lmap.get(pb["id"], pb["main_legend"]), lmap.get(pc["id"], pc["main_legend"])
+            comp = evaluate_trio_comp(conn, series_row["career_id"], la, lb, lc)
+            chem = int(trow["chemistry"] or 55)
+            return chem, la, lb, lc, comp_synergy_sim_modifier(comp["meta_score"], chem)
+
+        chem1, p1a_leg, p1b_leg, p1c_leg, cmod1 = load_trio_info(p1a, p1b, p1c)
+        chem2, p2a_leg, p2b_leg, p2c_leg, cmod2 = load_trio_info(p2a, p2b, p2c)
+        b1 = next(
+            (get_legend_proficiency(conn, p["id"], lg)["proficiency_bonus"] for p, lg in ((p1a, p1a_leg), (p1b, p1b_leg), (p1c, p1c_leg)) if p["is_user"]),
+            0.0,
+        )
+        b2 = next(
+            (get_legend_proficiency(conn, p["id"], lg)["proficiency_bonus"] for p, lg in ((p2a, p2a_leg), (p2b, p2b_leg), (p2c, p2c_leg)) if p["is_user"]),
+            0.0,
+        )
+        pow1 = _trio_power_3v3([p1a, p1b, p1c], chem1, is_clutch, user_energy, comp_mod=cmod1, leg_bonus_avg=b1)
+        pow2 = _trio_power_3v3([p2a, p2b, p2c], chem2, is_clutch, user_energy, comp_mod=cmod2, leg_bonus_avg=b2)
+        maps = TOURNAMENT_MAPS_2V2
+    elif mode == "2v2" and p1a and p1b and p2a and p2b:
         def load_duo_info(pa: sqlite3.Row, pb: sqlite3.Row) -> tuple[int, str, str, float]:
             drow = conn.execute(
                 """
@@ -172,15 +249,117 @@ def simulate_single_game(
     )
     map_name = rng.choice(maps)
 
-    user_side = 1 if ((p1a and p1a["is_user"]) or (p1b and p1b["is_user"])) else (
-        2 if ((p2a and p2a["is_user"]) or (p2b and p2b["is_user"])) else 0
+    user_side = (
+        1
+        if any(p and p["is_user"] for p in (p1a, p1b, p1c))
+        else (2 if any(p and p["is_user"] for p in (p2a, p2b, p2c)) else 0)
     )
     user_won = user_side == winner_side
     user_suicides = 1 if rng.random() < 0.07 else 0
 
     # Generate realistic, mathematically consistent per-player DMG Dealt / Taken & KOs!
     player_stats: list[dict] = []
-    if mode == "2v2" and p1a and p1b and p2a and p2b:
+    if mode == "3v3" and p1a and p1b and p1c and p2a and p2b and p2c:
+        win_team_stocks_left = min(8, max(1, stocks_left + rng.randint(0, 3)))
+        w_kos_total = 9
+        l_kos_total = 9 - win_team_stocks_left
+
+        def _split_kos_3(total: int, trio_p: list[sqlite3.Row]) -> list[int]:
+            weights = [max(1.0, (p["overall"] + p["punish"]) / 2.0 + rng.uniform(-6.0, 6.0)) for p in trio_p]
+            tot_w = sum(weights)
+            res = [0, 0, 0]
+            for _ in range(total):
+                r = rng.random() * tot_w
+                acc = 0.0
+                for idx, w in enumerate(weights):
+                    acc += w
+                    if r <= acc:
+                        res[idx] += 1
+                        break
+            return res
+
+        def _split_falls_3(total: int) -> list[int]:
+            res = [0, 0, 0]
+            rem = min(9, max(0, total))
+            order = [0, 1, 2]
+            rng.shuffle(order)
+            while rem > 0:
+                progressed = False
+                for idx in order:
+                    if rem > 0 and res[idx] < 3:
+                        res[idx] += 1
+                        rem -= 1
+                        progressed = True
+                if not progressed:
+                    break
+            return res
+
+        s1_players = [p1a, p1b, p1c]
+        s2_players = [p2a, p2b, p2c]
+        s1_legs = [p1a_leg, p1b_leg, p1c_leg]
+        s2_legs = [p2a_leg, p2b_leg, p2c_leg]
+        if winner_side == 1:
+            s1_ks = _split_kos_3(w_kos_total, s1_players)
+            s2_ks = _split_kos_3(l_kos_total, s2_players)
+            s1_fs = _split_falls_3(l_kos_total)
+            s2_fs = [3, 3, 3]
+        else:
+            s2_ks = _split_kos_3(w_kos_total, s2_players)
+            s1_ks = _split_kos_3(l_kos_total, s1_players)
+            s2_fs = _split_falls_3(l_kos_total)
+            s1_fs = [3, 3, 3]
+
+        s1_dds = [round(k * rng.uniform(138.0, 184.0) + rng.uniform(75.0, 150.0)) for k in s1_ks]
+        s2_dds = [round(k * rng.uniform(138.0, 184.0) + rng.uniform(75.0, 150.0)) for k in s2_ks]
+        s1_taken_tot = sum(s2_dds)
+        s2_taken_tot = sum(s1_dds)
+
+        def _split_taken_3(tot: int, falls: list[int]) -> list[int]:
+            ws = [max(0.5, f + 1.0 + rng.uniform(-0.2, 0.2)) for f in falls]
+            sw = sum(ws)
+            d0 = round(tot * ws[0] / sw)
+            d1 = round(tot * ws[1] / sw)
+            d2 = max(0, tot - d0 - d1)
+            return [d0, d1, d2]
+
+        s1_dts = _split_taken_3(s1_taken_tot, s1_fs)
+        s2_dts = _split_taken_3(s2_taken_tot, s2_fs)
+
+        for idx in range(3):
+            player_stats.append(
+                {
+                    "player_id": s1_players[idx]["id"],
+                    "name": s1_players[idx]["name"],
+                    "side": 1,
+                    "is_user": bool(s1_players[idx]["is_user"]),
+                    "legend": s1_legs[idx],
+                    "damage_dealt": s1_dds[idx],
+                    "damage_taken": s1_dts[idx],
+                    "kos": s1_ks[idx],
+                    "falls": s1_fs[idx],
+                }
+            )
+        for idx in range(3):
+            player_stats.append(
+                {
+                    "player_id": s2_players[idx]["id"],
+                    "name": s2_players[idx]["name"],
+                    "side": 2,
+                    "is_user": bool(s2_players[idx]["is_user"]),
+                    "legend": s2_legs[idx],
+                    "damage_dealt": s2_dds[idx],
+                    "damage_taken": s2_dts[idx],
+                    "kos": s2_ks[idx],
+                    "falls": s2_fs[idx],
+                }
+            )
+        u_st = next((x for x in player_stats if x["is_user"]), player_stats[0])
+        user_kos = int(u_st["kos"])
+        user_falls = int(u_st["falls"])
+        user_dmg_dealt = float(u_st["damage_dealt"])
+        user_dmg_taken = float(u_st["damage_taken"])
+        opp_dmg_dealt = float(s2_taken_tot if user_side == 2 else s1_taken_tot)
+    elif mode == "2v2" and p1a and p1b and p2a and p2b:
         win_team_stocks_left = min(5, max(1, stocks_left + rng.randint(0, 2)))
         w_kos_total = 6
         l_kos_total = 6 - win_team_stocks_left
@@ -267,8 +446,10 @@ def simulate_single_game(
         duration_seconds=duration,
         p1_a_legend=p1a_leg,
         p1_b_legend=p1b_leg,
+        p1_c_legend=p1c_leg,
         p2_a_legend=p2a_leg,
         p2_b_legend=p2b_leg,
+        p2_c_legend=p2c_leg,
         user_damage_dealt=user_dmg_dealt,
         user_damage_taken=user_dmg_taken,
         user_kos=user_kos,

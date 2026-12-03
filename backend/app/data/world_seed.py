@@ -439,7 +439,7 @@ def create_new_career(
                 career_id, player1_id, player2_id, team_name, region,
                 chemistry, elo_2v2, peak_elo_2v2, api_tier,
                 md10_games, md10_completed, wins, losses, is_camp_duo, is_active, formed_week
-            ) VALUES (?, ?, ?, ?, ?, 55, 1500, 1500, NULL, 0, 0, 0, 0, 1, 1, 1)
+            ) VALUES (?, ?, ?, ?, ?, 55, 1500, 0, NULL, 0, 0, 0, 0, 1, 1, 1)
             """,
             (
                 career_id, user_player_id, peer["id"],
@@ -447,12 +447,18 @@ def create_new_career(
             ),
         )
 
-    # Backfill every player's Individual 2v2 ELO (used for 2v2 matchmaking, shown ONLY post-match!)
+    # Backfill every player's Individual 2v2 ELO, 3v3 ELO & main_legend_xp (for global Legend Mastery Ranking!)
     conn.execute(
         """
         UPDATE players
         SET elo_2v2_individual = CASE WHEN elo_2v2 > 0 AND elo_2v2 != 1700 THEN elo_2v2 ELSE MAX(1150, MIN(3100, elo_1v1 - 25)) END,
-            peak_elo_2v2_individual = CASE WHEN peak_elo_2v2 > 0 AND peak_elo_2v2 != 1700 THEN peak_elo_2v2 ELSE MAX(1150, MIN(3100, peak_elo_1v1 - 25)) END
+            peak_elo_2v2_individual = CASE WHEN peak_elo_2v2 > 0 AND peak_elo_2v2 != 1700 THEN peak_elo_2v2 ELSE MAX(1150, MIN(3100, peak_elo_1v1 - 25)) END,
+            elo_3v3 = CASE WHEN is_user = 1 THEN 1500 ELSE MAX(1150, MIN(3050, CAST(ROUND((elo_1v1 + elo_2v2) / 2.0) AS INTEGER))) END,
+            peak_elo_3v3 = CASE WHEN is_user = 1 THEN 0 ELSE MAX(1150, MIN(3050, CAST(ROUND((peak_elo_1v1 + peak_elo_2v2) / 2.0) AS INTEGER))) END,
+            main_legend_xp = CASE
+                WHEN is_user = 1 OR main_legend_level <= 1 THEN 0
+                ELSE CAST(ROUND(140.0 * POWER(main_legend_level - 1, 1.62)) AS INTEGER) + (ABS(id * 37) % 120)
+            END
         WHERE career_id = ?
         """,
         (career_id,),
@@ -468,11 +474,13 @@ def create_new_career(
         [(career_id, u["code"], u["name"], u["category"], u["description"], u["cost"], u["effect_type"], u["effect_value"]) for u in UPGRADE_CATALOG],
     )
 
-    # 6. Seed realistic historical pro earnings, initial Power Ranking (PR) & Official Titles!
+    # 6. Seed realistic historical pro earnings, initial Power Ranking (PR), Official Titles & NPC 3v3 Trios!
     from app.engine.profiles import seed_historical_official_titles
+    from app.engine.trios import seed_npc_trios_for_career
     from app.engine.world_sim import recalculate_world_pr, seed_initial_pro_earnings
 
     seed_initial_pro_earnings(conn, career_id, rng=rng)
+    seed_npc_trios_for_career(conn, career_id, rng=rng)
     recalculate_world_pr(conn, career_id)
     seed_historical_official_titles(conn, career_id)
 

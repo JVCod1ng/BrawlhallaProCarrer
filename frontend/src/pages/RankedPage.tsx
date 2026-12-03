@@ -9,6 +9,7 @@ import {
   Swords,
   Trophy,
   Users,
+  UsersRound,
   X,
 } from "lucide-react";
 import { api } from "../api/client";
@@ -34,6 +35,7 @@ export function RankedPage({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [selectedPartnerId, setSelectedPartnerId] = useState<number | null>(null);
+  const [selectedTrioId, setSelectedTrioId] = useState<number | null>(null);
   const [spamResult, setSpamResult] = useState<SpamRankedSessionResult | null>(null);
 
   async function load() {
@@ -49,6 +51,15 @@ export function RankedPage({
         if (prev && duosList.some((d: any) => d.partner?.id === prev)) return prev;
         return duosList[0]?.partner?.id ?? null;
       });
+      const triosList = res.user_3v3_trios && res.user_3v3_trios.length > 0
+        ? res.user_3v3_trios
+        : res.active_trio
+          ? [res.active_trio]
+          : [];
+      setSelectedTrioId((prev) => {
+        if (prev && triosList.some((t: any) => t.id === prev)) return prev;
+        return triosList[0]?.id ?? null;
+      });
     } catch (err: any) {
       onNotify(err.message, "err");
     } finally {
@@ -60,11 +71,12 @@ export function RankedPage({
     load();
   }, [careerId]);
 
-  async function handleStartRanked(mode: "1v1" | "2v2") {
+  async function handleStartRanked(mode: "1v1" | "2v2" | "3v3") {
     setBusy(true);
     try {
       const pid = mode === "2v2" ? (selectedPartnerId ?? undefined) : undefined;
-      const res = await api.startRanked(careerId, mode, 1, pid);
+      const tid = mode === "3v3" ? (selectedTrioId ?? undefined) : undefined;
+      const res = await api.startRanked(careerId, mode, 1, pid, tid);
       await onReloadDashboard();
       onOpenMatchday(res.series_id);
     } catch (err: any) {
@@ -74,11 +86,12 @@ export function RankedPage({
     }
   }
 
-  async function handleSpamRanked(mode: "1v1" | "2v2") {
+  async function handleSpamRanked(mode: "1v1" | "2v2" | "3v3") {
     setBusy(true);
     try {
       const pid = mode === "2v2" ? (selectedPartnerId ?? undefined) : undefined;
-      const res = await api.spamRanked(careerId, { mode, partner_id: pid });
+      const tid = mode === "3v3" ? (selectedTrioId ?? undefined) : undefined;
+      const res = await api.spamRanked(careerId, { mode, partner_id: pid, trio_id: tid });
       setSpamResult(res);
       const deltaStr = res.total_elo_delta >= 0 ? `+${res.total_elo_delta}` : `${res.total_elo_delta}`;
       onNotify(
@@ -105,6 +118,14 @@ export function RankedPage({
         : [];
   const selectedDuo =
     user2v2Duos.find((d) => d.partner?.id === selectedPartnerId) || user2v2Duos[0] || active_duo;
+  const user3v3Trios =
+    data.user_3v3_trios && data.user_3v3_trios.length > 0
+      ? data.user_3v3_trios
+      : data.active_trio
+        ? [data.active_trio]
+        : [];
+  const selectedTrio =
+    user3v3Trios.find((t: any) => t.id === selectedTrioId) || user3v3Trios[0] || data.active_trio;
 
   const limit = career.ranked_matches_limit || 20;
   const left = Math.max(0, limit - career.ranked_matches_this_week);
@@ -119,7 +140,7 @@ export function RankedPage({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl text-[#ffd700] uppercase brawl-shadow-sm flex items-center gap-2">
-            <Swords className="w-6 h-6 text-[#7ae4e7]" /> Ranked — 1v1 &amp; 2v2 Ladder
+            <Swords className="w-6 h-6 text-[#7ae4e7]" /> Ranked — 1v1, 2v2 &amp; 3v3 Ladder
           </h1>
           <p className="text-xs text-[#9cb5cc]">
             Partidas Ranked autênticas do Brawlhalla com sistema de{" "}
@@ -478,6 +499,122 @@ export function RankedPage({
         </div>
       </div>
 
+      {/* RANKED 3V3 TRIO QUEUE CARD */}
+      <div className="rounded-xl border-2 border-[#355e7a] bg-gradient-to-r from-[#1a344c] via-[#152840] to-[#1e2140] p-5 shadow-2xl overflow-hidden">
+        {selectedTrio ? (
+          <div className="flex flex-col lg:flex-row items-center justify-between gap-5">
+            <div className="flex flex-col sm:flex-row items-center gap-4 min-w-0 flex-1">
+              <div className="shrink-0 flex flex-col items-center">
+                <RankBanner rankInfo={selectedTrio.rank_info} />
+                <div className="text-xs uppercase text-white brawl-shadow-sm mt-1">
+                  {selectedTrio.md10_completed
+                    ? `${selectedTrio.rank_info?.tier_pt} ${selectedTrio.rank_info?.sub_roman}`
+                    : `MD10 (${selectedTrio.md10_games}/10)`}
+                </div>
+              </div>
+
+              <div className="flex-1 min-w-0 w-full space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] uppercase text-[#7ae4e7] flex items-center gap-1.5">
+                      <UsersRound className="w-3.5 h-3.5 text-[#ffd700]" /> RANKED 3V3 •{" "}
+                      {selectedTrio.is_camp_trio ? "TRIO OFICIAL DE CAMPS" : "TRIO RANKED 3V3"}
+                    </div>
+                    <div className="text-base text-white uppercase brawl-shadow-sm truncate">
+                      {selectedTrio.team_name}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {user3v3Trios.length > 1 && (
+                      <select
+                        value={selectedTrio.id}
+                        onChange={(e) => setSelectedTrioId(Number(e.target.value))}
+                        className="rounded border border-[#325475] bg-[#102131] px-2.5 py-1 text-xs text-white"
+                      >
+                        {user3v3Trios.map((t: any) => (
+                          <option key={t.id} value={t.id}>
+                            {t.team_name} • {t.md10_completed ? `ELO ${t.elo_3v3}` : `MD10 ${t.md10_games}/10`}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <button
+                      onClick={() => onNavigate("trio")}
+                      className="text-[11px] text-[#7ae4e7] underline cursor-pointer"
+                    >
+                      Gerenciar Trio 3v3
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 text-center rounded-lg bg-[#0d1a26]/90 border border-[#2c4b68] p-2.5 font-num">
+                  <div>
+                    <div className="text-[10px] text-[#7ae4e7] uppercase">
+                      {selectedTrio.md10_completed ? "ELO 3V3" : "MD10"}
+                    </div>
+                    <div className="text-lg text-[#ffd700]">
+                      {selectedTrio.md10_completed ? selectedTrio.elo_3v3 : `${selectedTrio.md10_games}/10`}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[#7ae4e7] uppercase">V - D</div>
+                    <div className="text-lg text-white">
+                      {selectedTrio.wins}-{selectedTrio.losses}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[#7ae4e7] uppercase">QUÍMICA</div>
+                    <div className="text-lg text-[#3dd68c]">{selectedTrio.chemistry}</div>
+                  </div>
+                  {selectedTrio.comp && (
+                    <div className="hidden sm:flex flex-col items-center justify-center">
+                      <div className="text-[10px] text-[#7ae4e7] uppercase">COMP 3V3</div>
+                      <span
+                        className="rounded px-2 py-0.5 text-xs text-[#0c1622] font-bold"
+                        style={{ backgroundColor: selectedTrio.comp.color }}
+                      >
+                        Tier {selectedTrio.comp.comp_tier}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div className="w-full lg:w-72 shrink-0 flex flex-col gap-2">
+              <button
+                onClick={() => handleStartRanked("3v3")}
+                disabled={busy || left <= 0}
+                className="brawl-btn-gold py-3 text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <UsersRound className="w-4 h-4" />
+                {selectedTrio.md10_completed ? "Buscar Ranked 3v3" : `MD10 3v3 (${selectedTrio.md10_games}/10)`}
+              </button>
+              <button
+                onClick={() => handleSpamRanked("3v3")}
+                disabled={busy || left <= 0}
+                className="brawl-btn-slate border-[#38b6ff]/60 text-[#7ae4e7] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <FastForward className="w-4 h-4" /> Spammar 3v3 ({left})
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <UsersRound className="w-8 h-8 text-[#7ae4e7]" />
+              <div>
+                <div className="text-sm text-white uppercase font-bold">Ranked 3v3 (Triples)</div>
+                <div className="text-xs text-[#9cb5cc]">Monte seu Trio na aba Trio 3v3 para liberar a fila Ranked 3v3!</div>
+              </div>
+            </div>
+            <button onClick={() => onNavigate("trio")} className="brawl-btn-gold px-4 py-2 text-xs uppercase cursor-pointer">
+              Ir para Trio 3v3
+            </button>
+          </div>
+        )}
+      </div>
+
       {/* SPAMMAR RANKED RESULTS LIST PANEL */}
       {spamResult && (
         <Panel
@@ -507,7 +644,7 @@ export function RankedPage({
             </div>
             <div className="rounded-lg bg-[#0d1a26] border border-[#2a4561] p-2.5">
               <div className="text-[10px] uppercase text-[#7ae4e7]">
-                {spamResult.mode === "2v2" ? "ELO Dupla" : "ELO 1v1"}
+                {spamResult.mode === "3v3" ? "ELO Trio 3v3" : spamResult.mode === "2v2" ? "ELO Dupla" : "ELO 1v1"}
               </div>
               <div className="text-base text-white">
                 {spamResult.elo_before} → <span className="text-[#ffd700]">{spamResult.elo_after}</span>{" "}

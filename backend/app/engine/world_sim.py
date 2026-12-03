@@ -10,12 +10,25 @@ Runs every week skip in <0.35s across 45,000+ players and 2,250+ duos:
 """
 
 from datetime import datetime
+import math
 import random
 import sqlite3
 from typing import Optional
 
 from app.data.pr_2026 import SECRET_PRODIGY_BH_ID
 from app.engine.elo import recalculate_player_overall
+
+
+def _fast_level_from_xp(xp: int) -> int:
+    """Fast O(1) exact level calculation matching meta_2v2.xp_required_for_level (140 * (lvl-1)^1.62)."""
+    if xp < 140:
+        return 1
+    est = min(100, 1 + int((xp / 140.0) ** (1.0 / 1.62)))
+    while est < 100 and xp >= round(140 * (est ** 1.62)):
+        est += 1
+    while est > 1 and xp < round(140 * ((est - 1) ** 1.62)):
+        est -= 1
+    return est
 
 ALL_REGIONS = ["BRZ", "US-E", "US-W", "EU", "MENA", "SAF", "SEA", "AUS", "JPN"]
 
@@ -202,23 +215,51 @@ def recalculate_world_pr(conn: sqlite3.Connection, career_id: int) -> None:
         (career_id,),
     )
 
+    conn.execute(
+        """
+        UPDATE trios
+        SET pr_score = ROUND(
+                MAX(
+                    10.0,
+                    (pr_recent * 1.20)
+                    + (circuit_points * 0.52)
+                    + (MAX(0, elo_3v3 - 1200) * 0.28)
+                    + (MAX(0, peak_elo_3v3 - 1200) * 0.08)
+                    + (chemistry * 1.4)
+                    + COALESCE(
+                        (SELECT (((p1.overall + p2.overall + p3.overall) / 3.0) - 48.0) * 8.4
+                         FROM players p1
+                         JOIN players p2 ON p2.id = trios.player2_id
+                         JOIN players p3 ON p3.id = trios.player3_id
+                         WHERE p1.id = trios.player1_id),
+                        160.0
+                    )
+                ),
+                1
+            )
+        WHERE career_id = ? AND is_active = 1
+        """,
+        (career_id,),
+    )
+
 
 def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: random.Random) -> dict:
     """
-    Simulates variable weekly Ranked 1v1 & 2v2 matches played by NPCs across all 9 regions!
-    Top 260 players per region + 900 random mid/low-rank grinders play 3..18 games per week,
-    creating real ELO movement, hot streaks, slumps, and live Valhallan Top-100 turnover!
+    Simulates variable weekly Ranked 1v1, 2v2 & 3v3 matches played by NPCs across all 9 regions!
+    Top 260 players per region + 1,100 random mid/low-rank grinders play games each week,
+    creating real ELO movement, Legend XP growth (unlocking Lv. 100 organically!), and live Valhallan turnover!
     """
-    # 1. Select top 260 per region (fast window query) + 900 random players across the ladder
+    # 1. Select top 260 per region (fast window query) + 1100 random players across the ladder
     top_rows = conn.execute(
         """
         WITH ranked AS (
             SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
+                   main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp,
                    ROW_NUMBER() OVER (PARTITION BY region ORDER BY elo_1v1 DESC) AS rn
             FROM players
             WHERE career_id = ? AND is_user = 0
         )
-        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form
+        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form, main_legend_level, main_xp
         FROM ranked
         WHERE rn <= 260
         """,
@@ -228,7 +269,8 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
     seen_ids = {r["id"] for r in top_rows}
     extra_rows = conn.execute(
         """
-        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form
+        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
+               main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp
         FROM players
         WHERE career_id = ? AND is_user = 0 AND (id % 37 = ? OR id % 53 = ?)
         LIMIT 1100
@@ -237,7 +279,7 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
     ).fetchall()
 
     batch_players = list(top_rows) + [r for r in extra_rows if r["id"] not in seen_ids]
-    p_updates: list[tuple[int, int, int, int, int, int]] = []
+    p_updates: list[tuple[int, int, int, int, int, int, int, int]] = []
     total_1v1_games = 0
 
     for p in batch_players:
@@ -258,7 +300,6 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
         # Natural skill equilibrium ELO + weekly hot-streak / tilt variance
         target_elo = 1040.0 + ovr * 17.8 + (form - 75) * 3.8
         elo_gap = (target_elo - elo) / 290.0
-        # Hot-streak / slump shift this week
         streak_noise = rng.gauss(0.0, 0.13)
         win_prob = max(0.22, min(0.82, 0.50 + elo_gap * 0.24 + streak_noise))
 
@@ -266,34 +307,40 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
         losses_add = games - wins_add
         net_w = wins_add - losses_add
 
-        # Realistic Brawlhalla ranked ELO gain/loss per net game (~11-16 ELO)
         k_per_game = 14.0 if elo < 2200 else (11.5 if elo < 2600 else 9.0)
         elo_delta = round(net_w * k_per_game + rng.uniform(-6.0, 6.0))
         new_elo = max(950, min(3350, elo + elo_delta))
         new_peak = max(peak, new_elo)
 
-        # Form shifts with weekly record
         form_shift = max(-9, min(9, round(net_w * 1.4 + rng.uniform(-3.0, 3.0))))
         new_form = max(45, min(99, form + form_shift))
 
+        # Every NPC earns Legend XP on their Main Legend as they play!
+        cur_lv = max(1, int(p["main_legend_level"] or 1))
+        cur_xp = max(int(p["main_xp"] or 0), round(140 * ((cur_lv - 1) ** 1.62)) if cur_lv > 1 else 0)
+        xp_gain = wins_add * rng.randint(105, 130) + losses_add * rng.randint(55, 75)
+        new_xp = cur_xp + xp_gain
+        new_lv = max(cur_lv, _fast_level_from_xp(new_xp))
+
         p_updates.append(
-            (new_elo, new_peak, int(p["wins_1v1"]) + wins_add, int(p["losses_1v1"]) + losses_add, new_form, p["id"])
+            (new_elo, new_peak, int(p["wins_1v1"]) + wins_add, int(p["losses_1v1"]) + losses_add, new_form, new_xp, new_lv, p["id"])
         )
 
     if p_updates:
         conn.executemany(
             """
             UPDATE players
-            SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?, form = ?
+            SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?, form = ?,
+                main_legend_xp = ?, main_legend_level = ?
             WHERE id = ?
             """,
             p_updates,
         )
 
-    # 2. Simulate Ranked 2v2 activity for ~700 active NPC duos
+    # 2. Simulate Ranked 2v2 activity for ~750 active NPC duos
     duo_rows = conn.execute(
         """
-        SELECT d.id, d.elo_2v2, d.peak_elo_2v2, d.wins, d.losses, d.chemistry,
+        SELECT d.id, d.player1_id, d.player2_id, d.elo_2v2, d.peak_elo_2v2, d.wins, d.losses, d.chemistry,
                p1.overall AS o1, p2.overall AS o2
         FROM duos d
         JOIN players p1 ON p1.id = d.player1_id
@@ -307,9 +354,10 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
     ).fetchall()
 
     d_updates: list[tuple[int, int, int, int, int, int]] = []
+    extra_xp_pids: list[tuple[int, int]] = []
     for d in duo_rows:
         if rng.random() > 0.78:
-            continue  # Active weekly 2v2 grind volume
+            continue
         games = rng.randint(6, 18)
         avg_ovr = (int(d["o1"]) + int(d["o2"])) / 2.0
         chem = int(d["chemistry"] or 60)
@@ -325,6 +373,9 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
         new_peak = max(peak, new_elo)
         new_chem = max(35, min(100, chem + (1 if w_add > l_add else (-1 if l_add - w_add >= 3 else 0))))
         d_updates.append((new_elo, new_peak, int(d["wins"]) + w_add, int(d["losses"]) + l_add, new_chem, d["id"]))
+        xp_2 = w_add * 95 + l_add * 50
+        extra_xp_pids.append((xp_2, d["player1_id"]))
+        extra_xp_pids.append((xp_2, d["player2_id"]))
 
     if d_updates:
         conn.executemany(
@@ -336,7 +387,68 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
             d_updates,
         )
 
-    return {"players_simulated": len(p_updates), "games_1v1": total_1v1_games, "duos_simulated": len(d_updates)}
+    # 3. Simulate Ranked 3v3 activity for ~240 active NPC trios
+    trio_rows = conn.execute(
+        """
+        SELECT t.id, t.player1_id, t.player2_id, t.player3_id, t.elo_3v3, t.peak_elo_3v3, t.wins, t.losses, t.chemistry,
+               p1.overall AS o1, p2.overall AS o2, p3.overall AS o3
+        FROM trios t
+        JOIN players p1 ON p1.id = t.player1_id
+        JOIN players p2 ON p2.id = t.player2_id
+        JOIN players p3 ON p3.id = t.player3_id
+        WHERE t.career_id = ? AND t.is_active = 1 AND t.md10_completed = 1
+          AND p1.is_user = 0 AND p2.is_user = 0 AND p3.is_user = 0
+        ORDER BY t.elo_3v3 DESC
+        LIMIT 240
+        """,
+        (career_id,),
+    ).fetchall()
+
+    t_updates: list[tuple[int, int, int, int, int, int]] = []
+    for t in trio_rows:
+        if rng.random() > 0.65:
+            continue
+        games = rng.randint(4, 12)
+        avg_ovr = (int(t["o1"]) + int(t["o2"]) + int(t["o3"])) / 3.0
+        chem = int(t["chemistry"] or 60)
+        elo = int(t["elo_3v3"])
+        peak = int(t["peak_elo_3v3"] or elo)
+        target_elo = 1050.0 + avg_ovr * 17.4 + (chem - 60) * 2.1
+        win_prob = max(0.24, min(0.80, 0.50 + ((target_elo - elo) / 300.0) * 0.24 + rng.gauss(0.0, 0.12)))
+        w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
+        l_add = games - w_add
+        delta = round((w_add - l_add) * 12.0 + rng.uniform(-4.0, 4.0))
+        new_elo = max(1000, min(3350, elo + delta))
+        new_peak = max(peak, new_elo)
+        new_chem = max(35, min(100, chem + (1 if w_add > l_add else (-1 if l_add - w_add >= 3 else 0))))
+        t_updates.append((new_elo, new_peak, int(t["wins"]) + w_add, int(t["losses"]) + l_add, new_chem, t["id"]))
+        xp_3 = w_add * 85 + l_add * 45
+        extra_xp_pids.append((xp_3, t["player1_id"]))
+        extra_xp_pids.append((xp_3, t["player2_id"]))
+        extra_xp_pids.append((xp_3, t["player3_id"]))
+
+    if t_updates:
+        conn.executemany(
+            """
+            UPDATE trios
+            SET elo_3v3 = ?, peak_elo_3v3 = ?, wins = ?, losses = ?, chemistry = ?
+            WHERE id = ?
+            """,
+            t_updates,
+        )
+
+    if extra_xp_pids:
+        conn.executemany(
+            """
+            UPDATE players
+            SET main_legend_xp = COALESCE(main_legend_xp, 0) + ?,
+                main_legend_level = MIN(100, MAX(main_legend_level, 1 + CAST(POWER(MAX(0, COALESCE(main_legend_xp, 0) + ?) / 140.0, 0.61728395) AS INTEGER)))
+            WHERE id = ?
+            """,
+            [(xp, xp, pid) for xp, pid in extra_xp_pids],
+        )
+
+    return {"players_simulated": len(p_updates), "games_1v1": total_1v1_games, "duos_simulated": len(d_updates), "trios_simulated": len(t_updates)}
 
 
 def _simulate_npc_evolution(
@@ -776,24 +888,25 @@ def _simulate_other_region_camps(
 def simulate_daily_micro_tick(conn: sqlite3.Connection, career_id: int, rng: random.Random) -> dict:
     """
     Ultra-fast (<25ms) daily ladder activity tick for Tue-Sun!
-    Keeps regional Top-30 ladders & active 2v2 duos moving dynamically every single day without lag.
+    Keeps regional Top-55 ladders, active 2v2 duos, 3v3 trios & NPC Legend XP moving dynamically every single day!
     """
     top_rows = conn.execute(
         """
         WITH ranked AS (
             SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
+                   main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp,
                    ROW_NUMBER() OVER (PARTITION BY region ORDER BY elo_1v1 DESC) AS rn
             FROM players
             WHERE career_id = ? AND is_user = 0
         )
-        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form
+        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form, main_legend_level, main_xp
         FROM ranked
         WHERE rn <= 55
         """,
         (career_id,),
     ).fetchall()
 
-    p_updates: list[tuple[int, int, int, int, int, int]] = []
+    p_updates: list[tuple[int, int, int, int, int, int, int, int]] = []
     games_total = 0
     for p in top_rows:
         if rng.random() > 0.68:
@@ -812,13 +925,22 @@ def simulate_daily_micro_tick(conn: sqlite3.Connection, career_id: int, rng: ran
         new_elo = max(950, min(3350, elo + round((w_add - l_add) * k + rng.uniform(-3.0, 3.0))))
         new_peak = max(peak, new_elo)
         new_form = max(45, min(99, form + max(-3, min(3, w_add - l_add))))
+        cur_lv = max(1, int(p["main_legend_level"] or 1))
+        cur_xp = max(int(p["main_xp"] or 0), round(140 * ((cur_lv - 1) ** 1.62)) if cur_lv > 1 else 0)
+        new_xp = cur_xp + w_add * rng.randint(105, 130) + l_add * rng.randint(55, 75)
+        new_lv = max(cur_lv, _fast_level_from_xp(new_xp))
         p_updates.append(
-            (new_elo, new_peak, int(p["wins_1v1"]) + w_add, int(p["losses_1v1"]) + l_add, new_form, p["id"])
+            (new_elo, new_peak, int(p["wins_1v1"]) + w_add, int(p["losses_1v1"]) + l_add, new_form, new_xp, new_lv, p["id"])
         )
 
     if p_updates:
         conn.executemany(
-            "UPDATE players SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?, form = ? WHERE id = ?",
+            """
+            UPDATE players
+            SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?, form = ?,
+                main_legend_xp = ?, main_legend_level = ?
+            WHERE id = ?
+            """,
             p_updates,
         )
 
@@ -1009,6 +1131,14 @@ def simulate_world_week(
     conn.execute(
         """
         UPDATE duos
+        SET pr_recent = ROUND(pr_recent * 0.93, 1)
+        WHERE career_id = ? AND pr_recent > 0.5
+        """,
+        (career_id,),
+    )
+    conn.execute(
+        """
+        UPDATE trios
         SET pr_recent = ROUND(pr_recent * 0.93, 1)
         WHERE career_id = ? AND pr_recent > 0.5
         """,

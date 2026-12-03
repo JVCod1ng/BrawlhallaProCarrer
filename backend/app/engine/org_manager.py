@@ -1117,8 +1117,8 @@ def record_org_camp_results_from_tournament(
 
     for e in entries:
         pl = int(e["final_placement"] or 129)
-        pa, pb, _ = entry_map.get(e["id"], (None, None, False))
-        pids = [x for x in (pa, pb) if x is not None]
+        emap_val = entry_map.get(e["id"], (None, None, None, False))
+        pids = [x for x in emap_val[:-1] if x is not None]
         prize_total = round(float(t_row["prize_pool"] or 0.0) * _split(pl), 2) if pl <= 17 else 0.0
         per_p = round(prize_total / max(1, len(pids)), 2)
 
@@ -2128,3 +2128,71 @@ def settle_org_and_bootcamps_for_week(
     )
 
     return {"org_net": net, "away_prize_cut": round(away_prize_cut, 2), **fin}
+
+
+def rename_org_member(
+    conn: sqlite3.Connection,
+    career_id: int,
+    target_player_id: int,
+    new_name: str,
+) -> dict:
+    """
+    Allows the ORG owner to rename any member of their own ORG (e.g., stripping an old guild TAG like 'OLD | Nick').
+    Automatically syncs active 2v2 Duos and 3v3 Trios team_name!
+    """
+    org = get_user_org_row(conn, career_id)
+    if not org:
+        raise ValueError("Você precisa ser dono de uma ORG para renomear jogadores do elenco.")
+    clean = " ".join((new_name or "").strip().split())
+    if len(clean) < 2 or len(clean) > 32:
+        raise ValueError("O novo nick precisa ter entre 2 e 32 caracteres.")
+
+    player = conn.execute(
+        "SELECT id, name, is_user, organization_id FROM players WHERE id = ? AND career_id = ?",
+        (target_player_id, career_id),
+    ).fetchone()
+    if not player:
+        raise ValueError("Jogador não encontrado.")
+    if player["organization_id"] != org["id"]:
+        raise ValueError("Você só pode alterar o nick de jogadores que fazem parte da sua ORG.")
+
+    old_name = player["name"]
+    conn.execute("UPDATE players SET name = ? WHERE id = ?", (clean, target_player_id))
+    if player["is_user"]:
+        conn.execute("UPDATE careers SET player_name = ? WHERE id = ?", (clean, career_id))
+
+    # Sync team_name on all duos containing this player
+    duos = conn.execute(
+        """
+        SELECT d.id, p1.name AS n1, p2.name AS n2
+        FROM duos d
+        JOIN players p1 ON p1.id = d.player1_id
+        JOIN players p2 ON p2.id = d.player2_id
+        WHERE d.career_id = ? AND (d.player1_id = ? OR d.player2_id = ?)
+        """,
+        (career_id, target_player_id, target_player_id),
+    ).fetchall()
+    for d in duos:
+        conn.execute("UPDATE duos SET team_name = ? WHERE id = ?", (f"{d['n1']} & {d['n2']}", d["id"]))
+
+    # Sync team_name on all trios containing this player
+    trios = conn.execute(
+        """
+        SELECT t.id, p1.name AS n1, p2.name AS n2, p3.name AS n3
+        FROM trios t
+        JOIN players p1 ON p1.id = t.player1_id
+        JOIN players p2 ON p2.id = t.player2_id
+        JOIN players p3 ON p3.id = t.player3_id
+        WHERE t.career_id = ? AND (t.player1_id = ? OR t.player2_id = ? OR t.player3_id = ?)
+        """,
+        (career_id, target_player_id, target_player_id, target_player_id),
+    ).fetchall()
+    for t in trios:
+        conn.execute("UPDATE trios SET team_name = ? WHERE id = ?", (f"{t['n1']} / {t['n2']} / {t['n3']}", t["id"]))
+
+    return {
+        "player_id": target_player_id,
+        "old_name": old_name,
+        "new_name": clean,
+        "tagged_name": format_tagged_name(clean, org["name"], org["tag"]),
+    }
