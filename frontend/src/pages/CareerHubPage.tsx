@@ -7,11 +7,11 @@ import type { MetaData } from "../types";
 
 export function CareerHubPage({
   careerId,
-  meta,
   userMainLegend,
   userSecondaryLegend,
   onReloadDashboard,
   onNavigate,
+  onOpenMyProfile,
   onNotify,
 }: {
   careerId: number;
@@ -20,13 +20,12 @@ export function CareerHubPage({
   userSecondaryLegend: string;
   onReloadDashboard: () => Promise<void>;
   onNavigate?: (tab: string) => void;
+  onOpenMyProfile?: (subTab: "overview" | "picks" | "skins") => void;
   onNotify: (msg: string, kind?: "ok" | "err") => void;
 }) {
   const [hub, setHub] = useState<any>(null);
   const [hubTab, setHubTab] = useState<"career" | "skins">("skins");
   const [replaysDir, setReplaysDir] = useState("");
-  const [mainLeg, setMainLeg] = useState(userMainLegend);
-  const [secLeg, setSecLeg] = useState(userSecondaryLegend);
   const [bootRegion, setBootRegion] = useState("US-E");
   const [bootWeeks, setBootWeeks] = useState<3 | 5>(3);
   const [busyBoot, setBusyBoot] = useState(false);
@@ -64,10 +63,8 @@ export function CareerHubPage({
     try {
       await api.updateSettings(careerId, {
         replays_dir: replaysDir,
-        main_legend: mainLeg,
-        secondary_legend: secLeg,
       });
-      onNotify("Lendas e pasta BrawlhallaReplays salvas!");
+      onNotify("Pasta BrawlhallaReplays salva!");
       await onReloadDashboard();
     } catch (err: any) {
       onNotify(err.message, "err");
@@ -394,51 +391,51 @@ export function CareerHubPage({
           )}
         </Panel>
 
-        <Panel title="Configurações" subtitle="Lendas & BrawlhallaReplays" className="lg:col-span-4">
-          <form onSubmit={handleSaveSettings} className="space-y-3">
-            <div>
-              <label className="block text-[10px] uppercase text-[#7ae4e7] mb-1">Lenda Principal</label>
-              <select
-                value={mainLeg}
-                onChange={(e) => setMainLeg(e.target.value)}
-                className="w-full rounded border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
-              >
-                {meta.legends.map((l) => (
-                  <option key={l.hero_id} value={l.name}>
-                    {l.name} ({l.weapon1}/{l.weapon2})
-                  </option>
-                ))}
-              </select>
+        <Panel title="Configurações" subtitle="Picks no Perfil & Pasta de Replays" className="lg:col-span-4">
+          <div className="space-y-3">
+            <div className="rounded-lg border border-[#2a4561] bg-[#0d1926] p-3 space-y-2">
+              <div className="text-[10px] uppercase text-[#7ae4e7] font-bold">
+                Seus Picks Atuais ({userMainLegend} / {userSecondaryLegend})
+              </div>
+              <p className="text-[11px] text-[#9cb5cc]">
+                A escolha da Lenda Principal, Counterpick e a Loja de Crossovers &amp; Skins agora ficam integradas no seu Perfil!
+              </p>
+              {onOpenMyProfile && (
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => onOpenMyProfile("picks")}
+                    className="brawl-btn-gold flex-1 py-1.5 px-2.5 text-[11px] uppercase cursor-pointer"
+                  >
+                    Alterar Picks
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onOpenMyProfile("skins")}
+                    className="brawl-btn-slate flex-1 py-1.5 px-2.5 text-[11px] uppercase text-cyan-200 cursor-pointer"
+                  >
+                    Skins &amp; Crossovers
+                  </button>
+                </div>
+              )}
             </div>
-            <div>
-              <label className="block text-[10px] uppercase text-[#7ae4e7] mb-1">Lenda Secundária (Counterpick)</label>
-              <select
-                value={secLeg}
-                onChange={(e) => setSecLeg(e.target.value)}
-                className="w-full rounded border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
-              >
-                {meta.legends.map((l) => (
-                  <option key={l.hero_id} value={l.name}>
-                    {l.name} ({l.weapon1}/{l.weapon2})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[10px] uppercase text-[#7ae4e7] mb-1 flex items-center gap-1">
-                <FolderOpen className="w-3 h-3" /> Pasta BrawlhallaReplays
-              </label>
-              <input
-                type="text"
-                value={replaysDir}
-                onChange={(e) => setReplaysDir(e.target.value)}
-                className="w-full rounded border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
-              />
-            </div>
-            <button type="submit" className="brawl-btn-blue w-full py-2 text-xs uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer">
-              <Settings className="w-3.5 h-3.5" /> Salvar Alterações
-            </button>
-          </form>
+            <form onSubmit={handleSaveSettings} className="space-y-3">
+              <div>
+                <label className="block text-[10px] uppercase text-[#7ae4e7] mb-1 flex items-center gap-1">
+                  <FolderOpen className="w-3 h-3" /> Pasta BrawlhallaReplays
+                </label>
+                <input
+                  type="text"
+                  value={replaysDir}
+                  onChange={(e) => setReplaysDir(e.target.value)}
+                  className="w-full rounded border-2 border-[#2a4561] bg-[#0e1a26] px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <button type="submit" className="brawl-btn-blue w-full py-2 text-xs uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                <Settings className="w-3.5 h-3.5" /> Salvar Pasta de Replays
+              </button>
+            </form>
+          </div>
         </Panel>
       </div>
 

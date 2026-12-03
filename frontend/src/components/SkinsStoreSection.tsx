@@ -6,10 +6,12 @@ type CategoryTab = "all" | "crossover" | "battle_pass" | "mythic";
 
 export function SkinsStoreSection({
   careerId,
+  initialLegendFilter = "",
   onReloadDashboard,
   onNotify,
 }: {
   careerId: number;
+  initialLegendFilter?: string;
   onReloadDashboard: () => Promise<void>;
   onNotify: (msg: string, kind?: "ok" | "err") => void;
 }) {
@@ -18,9 +20,15 @@ export function SkinsStoreSection({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [category, setCategory] = useState<CategoryTab>("all");
-  const [legendFilter, setLegendFilter] = useState<string>("");
+  const [legendFilter, setLegendFilter] = useState<string>(initialLegendFilter);
   const [search, setSearch] = useState("");
   const [onlyUnlocked, setOnlyUnlocked] = useState(false);
+
+  useEffect(() => {
+    if (initialLegendFilter !== undefined) {
+      setLegendFilter(initialLegendFilter);
+    }
+  }, [initialLegendFilter]);
 
   async function load() {
     try {

@@ -11,6 +11,8 @@ import {
   Lock,
   Medal,
   MessageCircle,
+  ShieldCheck,
+  ShoppingBag,
   Sparkles,
   Swords,
   Terminal,
@@ -23,8 +25,11 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api/client";
+import { ProfilePicksSection } from "../components/ProfilePicksSection";
+import { SkinsStoreSection } from "../components/SkinsStoreSection";
 import { LegendAvatar, OvrBadge, Panel, PlayerNameTag, RankBanner, StatBar } from "../components/UiKit";
 import { ZattanaChatModal } from "../components/ZattanaChatModal";
+import type { MetaData } from "../types";
 
 function TrophyMedallion({ iconKind, placement }: { iconKind: string; placement: number }) {
   const styles: Record<string, { bg: string; border: string; iconColor: string; label: string }> = {
@@ -95,6 +100,8 @@ function TrophyMedallion({ iconKind, placement }: { iconKind: string; placement:
 export function PlayerProfilePage({
   careerId,
   playerId,
+  meta,
+  initialSubTab = "overview",
   onBack,
   onOpenPlayerProfile,
   onOpenMatchday,
@@ -103,6 +110,8 @@ export function PlayerProfilePage({
 }: {
   careerId: number;
   playerId: number;
+  meta: MetaData;
+  initialSubTab?: "overview" | "picks" | "skins";
   onBack: () => void;
   onOpenPlayerProfile: (pid: number) => void;
   onOpenMatchday: (seriesId: number) => void;
@@ -113,8 +122,20 @@ export function PlayerProfilePage({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [zattanaChatOpen, setZattanaChatOpen] = useState(false);
+  const [profileTab, setProfileTab] = useState<"overview" | "picks" | "skins">(initialSubTab);
+  const [skinsLegendFilter, setSkinsLegendFilter] = useState("");
+  const [secretConfirmInfo, setSecretConfirmInfo] = useState<{
+    name: string;
+    portrait: string;
+    newlyActivated: boolean;
+    characterKey: string;
+  } | null>(null);
 
-  // Secret HackTools (unlocked by clicking 7x on your own avatar!)
+  useEffect(() => {
+    setProfileTab(initialSubTab);
+  }, [initialSubTab, playerId]);
+
+  // Secret HackTools (on own avatar 7x) OR Secret Protocol Easter Egg (on 4nto's avatar 7x!)
   const secretClickCount = useRef(0);
   const secretClickTimer = useRef<any>(null);
   const [hackOpen, setHackOpen] = useState(false);
@@ -155,8 +176,14 @@ export function PlayerProfilePage({
         try {
           const res = await api.unlockSecretProtocol(careerId, data.player.id);
           if (res?.activated) {
+            setSecretConfirmInfo({
+              name: res.name || data.player.name,
+              portrait: data.player.legend_portrait,
+              newlyActivated: Boolean(res.newly_activated),
+              characterKey: res.character_key || "4nto",
+            });
             onNotify(res.message || "✨ Protocolo Secreto ativado!");
-            await load();
+            await load(true);
             await onReloadDashboard();
           }
         } catch {
@@ -167,7 +194,7 @@ export function PlayerProfilePage({
     }
     secretClickTimer.current = setTimeout(() => {
       secretClickCount.current = 0;
-    }, 4000);
+    }, 5000);
   }
 
   async function handleSaveHackTools(e: React.FormEvent) {
@@ -306,6 +333,7 @@ export function PlayerProfilePage({
 
   const {
     player: p,
+    skins_summary: skinsSummary,
     duos = [],
     trophies = [],
     official_titles = [],
@@ -465,6 +493,11 @@ export function PlayerProfilePage({
                 {secretRel?.in_user_org && (
                   <span className="rounded-md bg-[#0e2e23] border border-[#10b981] px-2.5 py-1 text-[#6ee7b7] font-bold inline-flex items-center gap-1">
                     <Zap className="w-3 h-3 text-[#34d399]" /> ORG Buff: Energia +{secretRel.org_energy_bonus}/dia
+                  </span>
+                )}
+                {secretRel?.character_key === "4nto" && (
+                  <span className="rounded-md bg-[#2b143d] border border-[#ec4899]/80 px-2.5 py-1 text-pink-200 font-bold inline-flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3 text-pink-400" /> Protocolo Secreto Ativo
                   </span>
                 )}
               </div>
@@ -627,7 +660,97 @@ export function PlayerProfilePage({
         </div>
       </div>
 
+      {/* User Profile Sub-Tabs: Overview | Visual Picks | Crossovers & Skins Store */}
+      {p.is_user && (
+        <div className="flex flex-wrap items-center gap-2 rounded-xl border-2 border-[#294563] bg-[#0f1c2a] p-1.5">
+          <button
+            type="button"
+            onClick={() => setProfileTab("overview")}
+            className={`flex-1 min-w-[160px] rounded-lg px-3.5 py-2.5 text-xs font-bold uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+              profileTab === "overview"
+                ? "bg-gradient-to-r from-[#d97706] to-[#f59e0b] text-[#09121c] shadow"
+                : "text-[#9cb5cc] hover:text-white hover:bg-[#17293c]"
+            }`}
+          >
+            <Trophy className="w-4 h-4" /> Visão Geral &amp; Troféus
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfileTab("picks")}
+            className={`flex-1 min-w-[180px] rounded-lg px-3.5 py-2.5 text-xs font-bold uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+              profileTab === "picks"
+                ? "bg-gradient-to-r from-[#0284c7] to-[#38bdf8] text-[#061421] shadow"
+                : "text-[#9cb5cc] hover:text-white hover:bg-[#17293c]"
+            }`}
+          >
+            <Swords className="w-4 h-4" /> Meus Picks ({p.main_legend} / {p.secondary_legend})
+          </button>
+          <button
+            type="button"
+            onClick={() => setProfileTab("skins")}
+            className={`flex-1 min-w-[200px] rounded-lg px-3.5 py-2.5 text-xs font-bold uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer transition ${
+              profileTab === "skins"
+                ? "bg-gradient-to-r from-[#7c3aed] to-[#ec4899] text-white shadow"
+                : "text-[#9cb5cc] hover:text-white hover:bg-[#17293c]"
+            }`}
+          >
+            <ShoppingBag className="w-4 h-4" /> Loja de Skins &amp; Crossovers
+            {skinsSummary && (
+              <span
+                className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-num font-extrabold ${
+                  profileTab === "skins"
+                    ? "bg-white/20 text-white"
+                    : skinsSummary.unlocked_skins_count > 0
+                      ? "bg-[#123828] border border-[#34d399] text-[#6ee7b7]"
+                      : "bg-[#1a2b3d] text-[#7ae4e7]"
+                }`}
+              >
+                {skinsSummary.unlocked_skins_count > 0
+                  ? `${skinsSummary.unlocked_skins_count} Nv.50+`
+                  : `${skinsSummary.total_skins}`}
+              </span>
+            )}
+          </button>
+        </div>
+      )}
+
+      {/* User Visual Legend Picks Tab */}
+      {p.is_user && profileTab === "picks" && (
+        <ProfilePicksSection
+          careerId={careerId}
+          meta={meta}
+          currentMain={p.main_legend}
+          currentSecondary={p.secondary_legend}
+          equippedSkinPortrait={p.legend_portrait}
+          equippedSkinName={p.equipped_skin_name}
+          legendLevels={skinsSummary?.legend_levels || {}}
+          onSaved={async () => {
+            await load(true);
+            await onReloadDashboard();
+          }}
+          onOpenSkinsForLegend={(legName) => {
+            setSkinsLegendFilter(legName);
+            setProfileTab("skins");
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* User Crossovers & Skins Store Tab (directly inside Player Profile!) */}
+      {p.is_user && profileTab === "skins" && (
+        <SkinsStoreSection
+          careerId={careerId}
+          initialLegendFilter={skinsLegendFilter}
+          onReloadDashboard={async () => {
+            await load(true);
+            await onReloadDashboard();
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
       {/* Main Content Grid: Official Titles + Trophies + Duos + Attributes */}
+      {(!p.is_user || profileTab === "overview") && (
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 7 cols: Official Titles & Trophy Cabinet */}
         <div className="lg:col-span-7 space-y-6">
@@ -867,6 +990,7 @@ export function PlayerProfilePage({
           )}
         </div>
       </div>
+      )}
 
       {/* SECRET HACKTOOLS MODAL (Unlocked by clicking 7x on your avatar photo!) */}
       {hackOpen && p.is_user && (
@@ -1041,6 +1165,90 @@ export function PlayerProfilePage({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* SECRET PROTOCOL CONFIRMATION MODAL (Appears on screen when clicking 7x on 4nto's photo!) */}
+      {secretConfirmInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border-2 border-[#ec4899] bg-gradient-to-b from-[#241236] via-[#15142a] to-[#0b111d] shadow-[0_0_55px_rgba(236,72,153,0.38)] overflow-hidden">
+            <div className="px-5 py-3.5 bg-gradient-to-r from-[#3a154d] via-[#2b1742] to-[#1b1b36] border-b border-pink-400/30 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-pink-300 text-xs font-extrabold uppercase tracking-wider">
+                <Sparkles className="w-4 h-4 text-[#ffd700]" />
+                {secretConfirmInfo.newlyActivated ? "Protocolo Secreto Ativado!" : "Protocolo Secreto Ativo!"}
+              </div>
+              <button
+                type="button"
+                onClick={() => setSecretConfirmInfo(null)}
+                className="text-[#b4a7cc] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-center">
+              <div className="flex flex-col items-center gap-2">
+                <div className="relative">
+                  <LegendAvatar
+                    src={secretConfirmInfo.portrait}
+                    name={secretConfirmInfo.name}
+                    size="xl"
+                    borderColor="#ec4899"
+                  />
+                  <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-gradient-to-r from-emerald-400 to-teal-400 border-2 border-[#15142a] flex items-center justify-center shadow-lg">
+                    <Check className="w-4 h-4 text-[#052318] stroke-[3]" />
+                  </span>
+                </div>
+                <h3 className="text-lg font-extrabold text-white mt-1">
+                  Protocolo funcionando em <span className="text-pink-300">{secretConfirmInfo.name}</span>! ✨
+                </h3>
+                <p className="text-xs text-[#c4b5dd]">
+                  {secretConfirmInfo.newlyActivated
+                    ? `Todo o protocolo secreto foi desbloqueado com sucesso para ${secretConfirmInfo.name} neste save.`
+                    : `O protocolo secreto já está ativo e funcionando perfeitamente para ${secretConfirmInfo.name}!`}
+                </p>
+              </div>
+
+              <div className="rounded-xl bg-[#0f1324] border border-[#3a2859] p-3.5 text-left space-y-2 text-xs text-[#e2d8f5]">
+                <div className="flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span><strong>Chat Privado (Gemini AI + Persona)</strong> liberado no perfil</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span><strong>Potencial Oculto Gradual</strong> ao formar dupla 2v2</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span><strong>Sistema de Afinidade &amp; Namoro</strong> + conversas proativas</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span><strong>Buff de Energia na ORG</strong> (+12/dia &amp; Descanso +45)</span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setSecretConfirmInfo(null)}
+                  className="brawl-btn-slate flex-1 py-2.5 text-xs uppercase cursor-pointer"
+                >
+                  Fechar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSecretConfirmInfo(null);
+                    setZattanaChatOpen(true);
+                  }}
+                  className="flex-1 rounded-lg bg-gradient-to-r from-[#9333ea] to-[#ec4899] hover:brightness-110 border border-pink-300/40 py-2.5 text-xs font-bold uppercase text-white inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-lg"
+                >
+                  <MessageCircle className="w-4 h-4" /> Abrir Chat
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

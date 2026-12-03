@@ -235,7 +235,7 @@ export function CareerSelectPage({
             {meta.legends.length} Lendas Oficiais
           </div>
           <div className="mt-1 inline-flex items-center gap-1 rounded bg-[#142d42] border border-[#325778] px-2 py-0.5 text-[10px] font-num text-[#3dd68c]">
-            v{updaterStatus?.current_version || meta.app_version || "0.14.0-alpha"}
+            v{updaterStatus?.current_version || meta.app_version || "0.15.0-alpha"}
           </div>
         </div>
       </div>
@@ -525,7 +525,7 @@ export function CareerSelectPage({
             <p className="text-[11px] text-[#9cb5cc] mt-0.5">
               Versão instalada:{" "}
               <strong className="text-white font-num">
-                v{updaterStatus?.current_version || meta.app_version || "0.14.0-alpha"}
+                v{updaterStatus?.current_version || meta.app_version || "0.15.0-alpha"}
               </strong>{" "}
               • Ao atualizar, apenas o executável é substituído e sua pasta{" "}
               <code className="text-[#7ae4e7]">data/valhalla_career.db</code> recebe backup automático em{" "}

@@ -1102,6 +1102,30 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
                 "affinity": z_row["affinity"],
             }
 
+    skins_summary = None
+    if p["is_user"]:
+        from app.data.skins import SKIN_UNLOCK_LEGEND_LEVEL, SKINS_CATALOG
+        from app.engine.skins import get_player_legend_levels
+        lv_map = get_player_legend_levels(conn, int(p["id"]))
+        owned_rows = conn.execute(
+            "SELECT skin_id, legend_name, is_equipped FROM player_skins WHERE career_id = ? AND player_id = ?",
+            (career_id, p["id"]),
+        ).fetchall()
+        owned_ids = {r["skin_id"] for r in owned_rows}
+        eq_by_leg = {r["legend_name"]: r["skin_id"] for r in owned_rows if r["is_equipped"]}
+        unlocked_cnt = sum(
+            1
+            for s in SKINS_CATALOG
+            if lv_map.get(s.legend_name, 1) >= SKIN_UNLOCK_LEGEND_LEVEL or s.skin_id in owned_ids
+        )
+        skins_summary = {
+            "legend_levels": lv_map,
+            "equipped_by_legend": eq_by_leg,
+            "unlocked_skins_count": unlocked_cnt,
+            "owned_count": len(owned_ids),
+            "total_skins": len(SKINS_CATALOG),
+        }
+
     return {
         "player": player_card,
         "career_stats": (
@@ -1114,6 +1138,7 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
             if p["is_user"]
             else None
         ),
+        "skins_summary": skins_summary,
         "duos": duos_out,
         "trophies": trophies_out,
         "official_titles": official_titles,

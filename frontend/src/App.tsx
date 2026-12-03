@@ -92,13 +92,15 @@ export default function App() {
   const [tab, setTab] = useState<TabKey>("dashboard");
   const [matchdaySeriesId, setMatchdaySeriesId] = useState<number | null>(null);
   const [profilePlayerId, setProfilePlayerId] = useState<number | null>(null);
+  const [profileInitialSubTab, setProfileInitialSubTab] = useState<"overview" | "picks" | "skins">("overview");
   const [profileReturnTab, setProfileReturnTab] = useState<TabKey>("dashboard");
   const [toast, setToast] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
 
-  function openProfile(pid: number) {
+  function openProfile(pid: number, subTab: "overview" | "picks" | "skins" = "overview") {
     if (tab !== "profile") {
       setProfileReturnTab(tab);
     }
+    setProfileInitialSubTab(subTab);
     setProfilePlayerId(pid);
     setTab("profile");
   }
@@ -288,6 +290,8 @@ export default function App() {
           <PlayerProfilePage
             careerId={activeCareerId}
             playerId={profilePlayerId}
+            meta={meta}
+            initialSubTab={profileInitialSubTab}
             onBack={() => setTab(profileReturnTab === "profile" ? "dashboard" : profileReturnTab)}
             onOpenPlayerProfile={openProfile}
             onOpenMatchday={(sid) => {
@@ -405,6 +409,7 @@ export default function App() {
             userSecondaryLegend={dashboard.user.secondary_legend}
             onReloadDashboard={() => loadDashboard(activeCareerId)}
             onNavigate={(t) => setTab(t as TabKey)}
+            onOpenMyProfile={(sub) => openProfile(dashboard.user.id, sub)}
             onNotify={notify}
           />
         )}

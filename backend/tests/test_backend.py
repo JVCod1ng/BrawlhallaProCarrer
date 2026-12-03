@@ -2295,7 +2295,8 @@ def test_v14_crossovers_skins_gradual_zattana_and_secret_4nto(isolated_db):
 
     # 1. Verify EVERY skin in SKINS_CATALOG has its authentic extracted vector SVG on disk!
     skins_dir = Path(__file__).resolve().parents[2] / "frontend" / "public" / "assets" / "skins"
-    assert len(SKINS_CATALOG) >= 120
+    assert len(SKINS_CATALOG) >= 150
+    assert any(s.legend_name == "Morgwyn" for s in SKINS_CATALOG)
     cats = {s.category for s in SKINS_CATALOG}
     assert cats == {"crossover", "battle_pass", "mythic"}
     for s in SKINS_CATALOG:
