@@ -7,10 +7,11 @@ __pycache__/
 backend/.pytest_tmp/
 *.log
 
-# Personal Saves, Backups & Temp Sync
+# Personal Saves, Backups, Local API Keys & Temp Sync
 data/*.db
 data/*.db-shm
 data/*.db-wal
+data/gemini_config.json
 data/backups/
 data/sync_regions/
 data/screenshots/*.png

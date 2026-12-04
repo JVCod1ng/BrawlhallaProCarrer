@@ -5,7 +5,7 @@ and FACEIT-Style Daily Friends System (Online status, +12 Friend Duo Synergy & 2
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 import hashlib
 import random
 import sqlite3
@@ -381,8 +381,49 @@ def refresh_daily_friends_status(
         return []
 
     invites_triggered: list[dict] = []
-    invite_budget = 2
     now = datetime.now().isoformat(timespec="seconds")
+
+    # Enforce a 4-day career-wide cooldown between Friend 2v2 callout days + ~25% daily gate
+    # so invites feel organic (~1x per week) instead of firing every single day!
+    last_inbox_inv = conn.execute(
+        "SELECT MAX(event_date) FROM inbox_messages WHERE career_id = ? AND category = 'friend_2v2_invite' AND COALESCE(event_date, '') < ?",
+        (career_id, iso_date),
+    ).fetchone()[0]
+    last_friend_inv = conn.execute(
+        "SELECT MAX(online_refreshed_date) FROM friends WHERE career_id = ? AND wants_2v2_today = 1 AND COALESCE(online_refreshed_date, '') < ?",
+        (career_id, iso_date),
+    ).fetchone()[0]
+    last_dismissed_inv = conn.execute(
+        "SELECT MAX(invite_dismissed_date) FROM friends WHERE career_id = ? AND COALESCE(invite_dismissed_date, '') < ?",
+        (career_id, iso_date),
+    ).fetchone()[0]
+
+    last_inv_date = max(
+        [d for d in (last_inbox_inv, last_friend_inv, last_dismissed_inv) if d],
+        default=None,
+    )
+    days_since_last_inv = 999
+    if last_inv_date:
+        try:
+            days_since_last_inv = (date.fromisoformat(iso_date[:10]) - date.fromisoformat(str(last_inv_date)[:10])).days
+        except Exception:
+            days_since_last_inv = 999
+
+    already_invited_today = bool(
+        conn.execute(
+            "SELECT 1 FROM friends WHERE career_id = ? AND online_refreshed_date = ? AND wants_2v2_today = 1 LIMIT 1",
+            (career_id, iso_date),
+        ).fetchone()
+    )
+    day_gate_roll = _daily_friend_roll(career_id, 0, iso_date + ":2v2_day")
+    can_trigger_invite_today = (
+        (not already_invited_today)
+        and (days_since_last_inv >= 4)
+        and (day_gate_roll < 0.25)
+    )
+
+    updates_pending: list[dict] = []
+    eligible_inviters: list[tuple[float, dict]] = []
 
     for fr in f_rows:
         if fr["online_refreshed_date"] == iso_date:
@@ -395,7 +436,6 @@ def refresh_daily_friends_status(
         online_prob = min(0.88, 0.56 + int(fr["friendship_level"] or 1) * 0.04 + (0.12 if same_org else 0.0))
         is_online = 1 if r1 < online_prob else 0
 
-        wants_2v2 = 0
         if is_online:
             f_reg = (
                 fr["bootcamp_region"]
@@ -408,23 +448,44 @@ def refresh_daily_friends_status(
                 status_text = "Online • Em Fila Ranked 1v1"
             else:
                 status_text = "Online • Treinando"
-
-            if invite_budget > 0 and f_reg == active_reg and r3 < (0.34 + (0.10 if same_org else 0.0)):
-                wants_2v2 = 1
-                status_text = "Online • Te chamou p/ Ranked 2v2!"
-                invite_budget -= 1
-                invites_triggered.append({"player_id": fr["player_id"], "name": fr["name"]})
+            item = {
+                "id": fr["id"],
+                "player_id": fr["player_id"],
+                "name": fr["name"],
+                "is_online": 1,
+                "status_text": status_text,
+                "wants_2v2": 0,
+            }
+            if can_trigger_invite_today and f_reg == active_reg:
+                priority = r3 - (0.12 if same_org else 0.0) - min(0.10, int(fr["friendship_level"] or 1) * 0.02)
+                eligible_inviters.append((priority, item))
         else:
-            status_text = "Offline"
+            item = {
+                "id": fr["id"],
+                "player_id": fr["player_id"],
+                "name": fr["name"],
+                "is_online": 0,
+                "status_text": "Offline",
+                "wants_2v2": 0,
+            }
+        updates_pending.append(item)
 
+    if can_trigger_invite_today and eligible_inviters:
+        eligible_inviters.sort(key=lambda pair: pair[0])
+        chosen = eligible_inviters[0][1]
+        chosen["wants_2v2"] = 1
+        chosen["status_text"] = "Online • Te chamou p/ Ranked 2v2!"
+        invites_triggered.append({"player_id": chosen["player_id"], "name": chosen["name"]})
+
+    for item in updates_pending:
         conn.execute(
             """
             UPDATE friends
             SET is_online_today = ?, status_text = ?, online_refreshed_date = ?,
-                wants_2v2_today = ?, invite_dismissed_date = NULL
+                wants_2v2_today = ?, invite_dismissed_date = CASE WHEN ? = 1 THEN NULL ELSE invite_dismissed_date END
             WHERE id = ?
             """,
-            (is_online, status_text, iso_date, wants_2v2, fr["id"]),
+            (item["is_online"], item["status_text"], iso_date, item["wants_2v2"], item["wants_2v2"], item["id"]),
         )
 
     if send_inbox_invite and invites_triggered:
@@ -487,8 +548,16 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
             (career_id, uid, target_player_id, target_player_id, uid),
         ).fetchone()
     )
-    from app.engine.relationships import is_player_zattana, on_zattana_befriended
-    is_zattana = is_player_zattana(conn, career_id, target_player_id)
+    from app.engine.relationships import (
+        is_player_zattana,
+        is_player_zattana_npc,
+        on_secret_character_befriended,
+    )
+    # Zattana warmly accepts so the user can initiate her affinity protocol via Add Friend.
+    # 4nto receives ZERO secret treatment unless already unlocked via 7 clicks on her avatar!
+    is_secret_target = is_player_zattana(conn, career_id, target_player_id) or is_player_zattana_npc(
+        conn, career_id, target_player_id
+    )
 
     ovr_gap = int(target["overall"]) - int(user["overall"])
     score = (
@@ -497,7 +566,7 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
         + int(career["reputation"] or 10) * 0.45
         + (35 if same_org else 0)
         + (40 if has_duo else 0)
-        + (35 if is_zattana else 0)
+        + (35 if is_secret_target else 0)
         + (12 if same_reg else 0)
         + (10 if target["is_retired_legend"] else 0)
     )
@@ -518,10 +587,9 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
             is_online_today, status_text, online_refreshed_date, wants_2v2_today, added_date
         ) VALUES (?, ?, ?, 0, 1, 'Online • Disponível p/ 2v2', ?, 0, ?)
         """,
-        (career_id, target_player_id, 2 if (same_org or has_duo or is_zattana) else 1, iso_date, iso_date),
+        (career_id, target_player_id, 2 if (same_org or has_duo or is_secret_target) else 1, iso_date, iso_date),
     )
-    if is_zattana:
-        on_zattana_befriended(conn, career_id, player_id=target_player_id)
+    protocol_active = on_secret_character_befriended(conn, career_id, target_player_id)
     return {
         "accepted": True,
         "player_id": target_player_id,
@@ -530,8 +598,8 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
             f"{target['name']} aceitou seu pedido de amizade! "
             + (
                 "Você desbloqueou o Chat Privado com ela no Perfil dela! ✨"
-                if is_zattana
-                else "Agora ele aparece na sua Lista de Amigos (com +12 Sinergia em duplas 2v2 e convites ocasionais para jogar!)."
+                if protocol_active
+                else "Agora aparece na sua Lista de Amigos (com +12 Sinergia em duplas 2v2 e convites ocasionais para jogar!)."
             )
         ),
     }
@@ -585,6 +653,7 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
         (career_id,),
     ).fetchall()
 
+    from app.engine.relationships import is_character_protocol_active
     secret_rels = {
         int(sr["player_id"]): sr
         for sr in conn.execute(
@@ -598,6 +667,7 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
             """,
             (career_id,),
         ).fetchall()
+        if is_character_protocol_active(conn, career_id, str(sr["character_key"]))
     }
 
     out = []

@@ -231,10 +231,13 @@ def main() -> None:
         shutil.copy2(cfg_src, RELEASE_FOLDER / "update_config.json")
     (RELEASE_FOLDER / "data").mkdir(parents=True, exist_ok=True)
 
-    # Safety check: guarantee personal DB was NEVER copied into release!
+    # Safety check: guarantee personal DB & local API keys were NEVER copied into release!
     leaked_db = list(RELEASE_FOLDER.rglob("*.db*"))
     if leaked_db:
         raise RuntimeError(f"ABORTADO: banco pessoal encontrado na pasta release: {leaked_db}")
+    leaked_secrets = list(RELEASE_FOLDER.rglob("*gemini_config*"))
+    if leaked_secrets:
+        raise RuntimeError(f"ABORTADO: arquivo local de chave Gemini encontrado na pasta release: {leaked_secrets}")
 
     # Package clean .zip
     if ZIP_PATH.exists():

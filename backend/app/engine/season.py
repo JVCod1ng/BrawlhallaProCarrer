@@ -1808,7 +1808,7 @@ def advance_day(
             """
             UPDATE friends
             SET wants_2v2_today = 0,
-                invite_dismissed_date = ?,
+                invite_dismissed_date = COALESCE(online_refreshed_date, ?),
                 status_text = CASE
                     WHEN status_text LIKE '%2v2%' THEN 'Online • Disponível'
                     ELSE status_text
@@ -1825,8 +1825,14 @@ def advance_day(
             from app.engine.duo_interactions import maybe_trigger_daily_duo_interaction
             maybe_trigger_daily_duo_interaction(conn, career_id, iso_str, rng=rng)
 
-        # Gradual proactive messages from Zattana (and unlocked secret characters) over time!
-        maybe_trigger_proactive_messages(conn, career_id, iso_str, rng=rng)
+        # Gradual proactive messages ONLY from activated secret characters (befriended Zattana / 7-clicked 4nto)!
+        maybe_trigger_proactive_messages(
+            conn,
+            career_id,
+            iso_str,
+            rng=rng,
+            allow_ai=(step == max_steps and max_steps <= 3),
+        )
 
         # Monday = Weekly Settlement + Full Living World Tick + Career Offers
         if next_d.weekday() == 0:

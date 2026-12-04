@@ -2220,10 +2220,18 @@ def test_v13_camps_titles_placements_sync_phases_friend_expiry_and_zattana(isola
         conn.execute("UPDATE players SET overall = 92, potential = 96, neutral = 92, punish = 92, edgeguard = 92, mental = 92, teamplay = 92 WHERE id = ?", (uid,))
         conn.execute("UPDATE careers SET cash = 200000 WHERE id = ?", (cid,))
 
+    # BEFORE adding Zattana as a friend: Zattana has ZERO secret_relationship active (normal NPC!)
     z_prof_locked = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
     assert z_prof_locked["player"]["overall"] == 76 and z_prof_locked["player"]["potential"] == 79
     assert z_prof_locked["player"]["legend_portrait"] == "/assets/skins/chun_li.svg"
-    assert z_prof_locked["secret_relationship"]["secret_potential_unlocked"] is False
+    assert z_prof_locked["secret_relationship"] is None
+
+    # User initiates Zattana's affinity protocol by adding her as a Friend!
+    add_z = client.post(f"/api/careers/{cid}/friends/add", json={"target_player_id": z_pid}).json()
+    assert add_z["accepted"] is True
+    z_prof_friend = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
+    assert z_prof_friend["secret_relationship"] is not None
+    assert z_prof_friend["secret_relationship"]["secret_potential_unlocked"] is False
 
     # Form Duo with Zattana -> UNLOCKS SECRET POTENTIAL GRADUALLY (NOT instant jump to 92!)
     duo_z = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": z_pid, "role": "camp"}).json()
@@ -2271,27 +2279,31 @@ def test_v13_camps_titles_placements_sync_phases_friend_expiry_and_zattana(isola
     dash_after_e = client.get(f"/api/careers/{cid}/dashboard").json()
     assert dash_after_e["career"]["energy"] >= 72, f"Expected >=72 energy with Zattana ORG buff, got {dash_after_e['career']['energy']}"
 
-    # Gemini Config API (save, mask hint, clear)
+    # Gemini Config API (save, deprecated 2.5 auto-upgrades to 3.5-flash-lite, mask hint, clear)
     g_save = client.post("/api/ai/gemini-config", json={"api_key": "AIzaSyTestFakeKey1234", "model": "gemini-2.5-flash"}).json()
     assert g_save["configured"] is True and g_save["key_hint"] == "AIza••••1234"
+    assert g_save["model"] == "gemini-3.5-flash-lite"
     g_clear = client.post("/api/ai/gemini-config", json={"api_key": ""}).json()
     assert g_clear["configured"] is False
 
 
-def test_v14_crossovers_skins_gradual_zattana_and_secret_4nto(isolated_db):
+def test_v14_crossovers_skins_gradual_zattana_and_secret_4nto(isolated_db, tmp_path, monkeypatch):
     """
     Verifies all v0.14.0-alpha features end-to-end:
-      1. Official Brawlhalla Crossovers, Battle Pass Final Skins & Mythic/Epic Shop Skins (127 SVGs on disk),
+      1. Official Brawlhalla Crossovers, Battle Pass Final Skins & Mythic/Epic Shop Skins (155 SVGs on disk),
          strictly gated behind Legend Level 50, purchasable, equippable/unequippable, reflected across Dashboard/Profile!
-      2. Zattana Rework: Wu Shang + Chun-Li Crossover, GRADUAL Hidden Duo Potential growth (matches/sparring/weeks),
+      2. Zattana Rework: Wu Shang + Chun-Li Crossover, friend-gated activation, GRADUAL Hidden Duo Potential growth,
          MUCH slower Affinity (1/day chat cap, 3d hangout cooldown, 7d gift cooldown, 85+/21d confess bar),
-         and gradual proactive messages with unread badges!
+         and gradual proactive messages with unread badges (ONLY after befriending)!
       3. Secret 7-Click Easter Egg Protocol on `4nto` (BH ID 2127719): completely hidden before 7 clicks,
          silently ignored on other NPCs, unlocks full Zattana Protocol (Chat, gradual Duo growth, slow Affinity,
          Girlfriend arc, proactive messages, and ORG Energy Recovery Buff) when triggered on `4nto`!
     """
+    import app.engine.relationships as rel_mod
     from app.data.skins import SKINS_CATALOG
     from app.engine.relationships import ANTO_BH_ID, maybe_trigger_proactive_messages, progress_secret_duo_growth
+
+    monkeypatch.setattr(rel_mod, "DATA_DIR", tmp_path)
 
     # 1. Verify EVERY skin in SKINS_CATALOG has its authentic extracted vector SVG on disk!
     skins_dir = Path(__file__).resolve().parents[2] / "frontend" / "public" / "assets" / "skins"
@@ -2355,10 +2367,17 @@ def test_v14_crossovers_skins_gradual_zattana_and_secret_4nto(isolated_db):
     prof_cl = client.get(f"/api/careers/{cid}/players/{uid}/profile").json()
     assert prof_cl["player"]["legend_portrait"] == "/assets/legends/mordex.png"
 
-    # 2. Zattana Gradual Growth + Ultra-Slow Affinity + Proactive Messages
+    # 2. Zattana Gradual Growth + Ultra-Slow Affinity + Proactive Messages (strictly after adding as Friend!)
     with db_mod.get_conn() as conn:
         z_pid = conn.execute("SELECT id FROM players WHERE career_id = ? AND brawlhalla_id = 999000777", (cid,)).fetchone()["id"]
         conn.execute("UPDATE players SET overall = 94, potential = 98 WHERE id = ?", (uid,))
+
+    # Before adding Zattana as friend, chat MUST be blocked (400/404)!
+    assert client.get(f"/api/careers/{cid}/relationships/zattana").status_code == 404
+    assert client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Oi!"}).status_code == 400
+
+    # User initiates Zattana's protocol by adding her as Friend!
+    assert client.post(f"/api/careers/{cid}/friends/add", json={"target_player_id": z_pid}).json()["accepted"] is True
 
     # Chat twice on same day -> ONLY +1 affinity on 1st message, +0 on 2nd!
     c1 = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Oi Chun-Li!"}).json()
@@ -2442,6 +2461,209 @@ def test_v14_crossovers_skins_gradual_zattana_and_secret_4nto(isolated_db):
     dash_4 = client.get(f"/api/careers/{cid}/dashboard").json()
     assert dash_4["career"]["zattana_org_energy_buff"] is True
     assert dash_4["career"]["daily_energy_recovery"] >= 22
+
+
+def test_v16_gemini_engine_strict_zattana_4nto_gates_and_friend_2v2_cooldown(isolated_db, tmp_path, monkeypatch):
+    """
+    Verifies EVERY v0.16.0-alpha requirement end-to-end:
+      1. Gemini Engine upgrades: deprecated 2.0/2.5 models auto-upgrade to gemini-3.5-flash-lite,
+         clean alternating history strips local/intro/system turns, visible error diagnostics on failure,
+         rolling memories persisted & injected into rich character system prompt!
+      2. Zattana strict Friend-only gate: NEVER initiates proactive conversations, NEVER shows chat/bond/buff
+         or hidden duo potential BEFORE the user explicitly adds her as a Friend!
+      3. 4nto 100% airtight 7-click Easter Egg gate: adding her as Friend, forming Duo, signing to ORG,
+         advancing 30 days, and running post-camp proactive checks NEVER activates her protocol!
+         ONLY the 7-click `unlock-secret-protocol` endpoint activates it!
+      4. Friend 2v2 callout cooldown: even with 6+ friends across 28 simulated days, friend 2v2 invites
+         respect a >= 4-day cooldown and happen occasionally (never every day!).
+    """
+    from datetime import date, timedelta
+    import random
+    import app.engine.relationships as rel_mod
+    from app.engine.relationships import (
+        ANTO_BH_ID,
+        DEFAULT_GEMINI_MODEL,
+        ZATTANA_BH_ID,
+        _build_character_system_prompt,
+        _build_clean_gemini_contents,
+        maybe_trigger_proactive_messages,
+    )
+
+    monkeypatch.setattr(rel_mod, "DATA_DIR", tmp_path)
+
+    # 1. Gemini history hygiene & deprecated model upgrade
+    contents, non_ai = _build_clean_gemini_contents(
+        [
+            {"sender": "npc", "content": "Oi local intro", "powered_by": "intro"},
+            {"sender": "npc", "content": "Canned fallback", "powered_by": "local"},
+            {"sender": "user", "content": "Primeira msg", "powered_by": "user"},
+            {"sender": "user", "content": "Segunda msg seguida", "powered_by": "user"},
+            {"sender": "npc", "content": "Resposta real IA", "powered_by": "gemini"},
+            {"sender": "system", "content": "Cafe tomado", "powered_by": "local"},
+        ],
+        "E ai, bora 2v2?",
+    )
+    assert contents[0]["role"] == "user"
+    assert "Primeira msg" in contents[0]["parts"][0]["text"]
+    assert "Segunda msg seguida" in contents[0]["parts"][0]["text"]
+    assert contents[1]["role"] == "model" and contents[1]["parts"][0]["text"] == "Resposta real IA"
+    assert contents[2]["role"] == "user" and contents[2]["parts"][0]["text"] == "E ai, bora 2v2?"
+    assert non_ai == "Cafe tomado"
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "V16Captain",
+            "region": "BRZ",
+            "main_legend": "Wu Shang",
+            "archetype": "All-Rounder",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+    uid = client.get(f"/api/careers/{cid}/dashboard").json()["user"]["id"]
+
+    # Deprecated models auto-upgrade cleanly
+    saved_cfg = client.post(
+        "/api/ai/gemini-config",
+        json={"api_key": "AQ.FakeUnitTestKey1234", "model": "gemini-2.0-flash"},
+    ).json()
+    assert saved_cfg["model"] == DEFAULT_GEMINI_MODEL
+    assert any(m["id"] == "gemini-3.5-flash-lite" for m in saved_cfg["available_models"])
+
+    with db_mod.get_conn() as conn:
+        z_pid = conn.execute(
+            "SELECT id FROM players WHERE career_id = ? AND brawlhalla_id = ?", (cid, ZATTANA_BH_ID)
+        ).fetchone()["id"]
+        anto_pid = conn.execute(
+            "SELECT id FROM players WHERE career_id = ? AND brawlhalla_id = ?", (cid, ANTO_BH_ID)
+        ).fetchone()["id"]
+        conn.execute("UPDATE players SET overall = 95, potential = 98 WHERE id = ?", (uid,))
+        conn.execute("UPDATE careers SET cash = 400000 WHERE id = ?", (cid,))
+
+    # 2. STRICT ZATTANA GATE BEFORE BEFRIENDING
+    # - No proactive messages across 30 days or post-camp!
+    with db_mod.get_conn() as conn:
+        for d_off in range(1, 31):
+            iso_d = (date(2026, 1, 5) + timedelta(days=d_off)).isoformat()
+            sent = maybe_trigger_proactive_messages(conn, cid, iso_d, rng=random.Random(d_off), allow_ai=False)
+            assert sent == [], f"No proactive message allowed before befriending Zattana / 7-clicking 4nto! Got {sent}"
+        sent_camp = maybe_trigger_proactive_messages(
+            conn, cid, "2026-02-05",
+            event_context={"type": "tournament", "tournament_name": "BRZ Winter", "placement": 1},
+            allow_ai=False,
+        )
+        assert sent_camp == []
+
+    # - Forming Duo with Zattana BEFORE adding her as a friend does NOT unlock hidden potential!
+    duo_z_pre = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": z_pid, "role": "ranked"}).json()
+    assert duo_z_pre["accepted"] is True and duo_z_pre["zattana_potential_unlocked"] is False
+    assert client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()["secret_relationship"] is None
+    assert client.get(f"/api/careers/{cid}/dashboard").json()["secret_bonds"] == []
+
+    # 3. 100% AIRTIGHT 4NTO GATE BEFORE 7 CLICKS
+    # - Add 4nto as friend, form Duo, put her in user's ORG -> ZERO secret activation!
+    assert client.post(f"/api/careers/{cid}/org/create", json={"name": "Gate Check", "tag": "GTC", "color_hex": "#22d3ee", "region": "BRZ"}).status_code == 200
+    with db_mod.get_conn() as conn:
+        org_id = conn.execute("SELECT id FROM organizations WHERE career_id = ? AND is_user_owned = 1", (cid,)).fetchone()["id"]
+        conn.execute("UPDATE players SET organization_id = ? WHERE id = ?", (org_id, anto_pid))
+    assert client.post(f"/api/careers/{cid}/friends/add", json={"target_player_id": anto_pid}).json()["accepted"] is True
+    duo_4_pre = client.post(f"/api/careers/{cid}/duos/invite", json={"target_player_id": anto_pid, "role": "ranked"}).json()
+    assert duo_4_pre["accepted"] is True and duo_4_pre["zattana_potential_unlocked"] is False
+    assert client.get(f"/api/careers/{cid}/players/{anto_pid}/profile").json()["secret_relationship"] is None
+    assert client.get(f"/api/careers/{cid}/relationships/4nto").status_code == 404
+    dash_pre_4 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_pre_4["career"]["zattana_org_energy_buff"] is False
+    assert dash_pre_4["secret_bonds"] == []
+    with db_mod.get_conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM character_relationships WHERE career_id = ? AND character_key = '4nto'", (cid,)).fetchone()[0] == 0
+
+    # NOW add Zattana as Friend -> initiates her protocol AND awakens Duo potential (since already Duo!)
+    add_z = client.post(f"/api/careers/{cid}/friends/add", json={"target_player_id": z_pid}).json()
+    assert add_z["accepted"] is True
+    z_prof_on = client.get(f"/api/careers/{cid}/players/{z_pid}/profile").json()
+    assert z_prof_on["secret_relationship"] is not None
+    assert z_prof_on["secret_relationship"]["secret_potential_unlocked"] is True
+
+    # Mock Gemini HTTP error -> chat falls back gracefully AND surfaces `ai_error` clearly (never swallowed!)
+    def _fake_fail(*args, **kwargs):
+        rel_mod._LAST_GEMINI_STATUS["last_error"] = "gemini-3.5-flash-lite: HTTP 403 (PERMISSION_DENIED)"
+        return None, None, "gemini-3.5-flash-lite: HTTP 403 (PERMISSION_DENIED)"
+
+    monkeypatch.setattr(rel_mod, "_invoke_gemini_generate", _fake_fail)
+    c_fail = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Oi Zattana!"}).json()
+    assert c_fail["ok"] is True and c_fail["powered_by"] == "local"
+    assert c_fail["ai_error"] is not None and "403" in c_fail["ai_error"]
+
+    # Mock Gemini success -> chat replies as powered_by='gemini' and system prompt includes stored memories!
+    def _fake_ok(*args, **kwargs):
+        rel_mod._LAST_GEMINI_STATUS["last_error"] = None
+        rel_mod._LAST_GEMINI_STATUS["last_model_used"] = "gemini-3.5-flash-lite"
+        return "Bora sim! Minha Chun-Li tá afiada hoje.", "gemini-3.5-flash-lite", None
+
+    monkeypatch.setattr(rel_mod, "_invoke_gemini_generate", _fake_ok)
+    c_ok = client.post(f"/api/careers/{cid}/relationships/zattana/chat", json={"message": "Bora puxar uma 2v2?"}).json()
+    assert c_ok["ok"] is True and c_ok["powered_by"] == "gemini" and c_ok["ai_error"] is None
+    assert c_ok["relationship"]["memories_count"] >= 2
+    with db_mod.get_conn() as conn:
+        z_rel = conn.execute("SELECT * FROM character_relationships WHERE career_id = ? AND character_key = 'zattana'", (cid,)).fetchone()
+        sys_p = _build_character_system_prompt(conn, cid, z_rel)
+        assert "MEMÓRIAS QUE VOCÊ GUARDA DE VOCÊS" in sys_p
+        assert "Chun-Li" in sys_p
+
+    # Test /api/ai/gemini-test endpoint returns clean diagnostic payload
+    t_res = client.post("/api/ai/gemini-test", json={}).json()
+    assert t_res["ok"] is True and t_res["model"] == "gemini-3.5-flash-lite"
+
+    # 4. FRIEND 2v2 CALLOUT FREQUENCY & 4-DAY COOLDOWN TEST (6+ friends across 28 days)
+    with db_mod.get_conn() as conn:
+        extra_brz = conn.execute(
+            """
+            SELECT id FROM players
+            WHERE career_id = ? AND is_user = 0 AND region = 'BRZ' AND id NOT IN (?, ?, ?)
+            ORDER BY overall ASC LIMIT 6
+            """,
+            (cid, uid, z_pid, anto_pid),
+        ).fetchall()
+        for row in extra_brz:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO friends (
+                    career_id, player_id, friendship_level, games_played_together,
+                    is_online_today, status_text, online_refreshed_date, wants_2v2_today, added_date
+                ) VALUES (?, ?, 3, 2, 1, 'Online • Disponível p/ 2v2', '2026-01-04', 0, '2026-01-04')
+                """,
+                (cid, row["id"]),
+            )
+        conn.execute("DELETE FROM inbox_messages WHERE career_id = ? AND category = 'friend_2v2_invite'", (cid,))
+        conn.execute("UPDATE careers SET career_date = '2026-01-05' WHERE id = ?", (cid,))
+
+    from app.engine.profiles import refresh_daily_friends_status
+    invite_dates: list[str] = []
+    with db_mod.get_conn() as conn:
+        for d_off in range(1, 29):
+            iso_d = (date(2026, 1, 5) + timedelta(days=d_off)).isoformat()
+            # Mimic advance_day clearing prior day's unanswered invite
+            conn.execute(
+                """
+                UPDATE friends
+                SET wants_2v2_today = 0, invite_dismissed_date = COALESCE(online_refreshed_date, ?)
+                WHERE career_id = ? AND wants_2v2_today = 1 AND COALESCE(online_refreshed_date, '') < ?
+                """,
+                (iso_d, cid, iso_d),
+            )
+            tr = refresh_daily_friends_status(conn, cid, iso_d, send_inbox_invite=True)
+            assert len(tr) <= 1, "At most 1 friend can invite per day!"
+            if tr:
+                invite_dates.append(iso_d)
+
+    assert len(invite_dates) <= 7, f"Friend 2v2 invites still too frequent across 28 days: {invite_dates}"
+    for i in range(1, len(invite_dates)):
+        gap = (date.fromisoformat(invite_dates[i]) - date.fromisoformat(invite_dates[i - 1])).days
+        assert gap >= 4, f"Friend 2v2 cooldown violated ({gap}d between {invite_dates[i-1]} and {invite_dates[i]})!"
+
 
 
 

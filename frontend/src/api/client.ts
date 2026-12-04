@@ -533,12 +533,35 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ action }),
     }),
-  getGeminiConfig: () => req<{ configured: boolean; model: string; source: string; key_hint: string | null }>("/api/ai/gemini-config"),
+  getGeminiConfig: () =>
+    req<{
+      configured: boolean;
+      model: string;
+      source: string;
+      key_hint: string | null;
+      available_models?: { id: string; label: string }[];
+      last_error?: string | null;
+      last_model_used?: string | null;
+    }>("/api/ai/gemini-config"),
   saveGeminiConfig: (payload: { api_key?: string | null; model?: string | null }) =>
-    req<{ ok: boolean; configured: boolean; model: string; source: string; key_hint: string | null }>(
-      "/api/ai/gemini-config",
-      { method: "POST", body: JSON.stringify(payload) }
-    ),
+    req<{
+      ok: boolean;
+      configured: boolean;
+      model: string;
+      source: string;
+      key_hint: string | null;
+      available_models?: { id: string; label: string }[];
+      last_error?: string | null;
+    }>("/api/ai/gemini-config", { method: "POST", body: JSON.stringify(payload) }),
+  testGeminiConfig: (payload?: { api_key?: string | null; model?: string | null }) =>
+    req<{
+      ok: boolean;
+      configured: boolean;
+      model: string;
+      latency_ms: number;
+      sample_reply: string | null;
+      error: string | null;
+    }>("/api/ai/gemini-test", { method: "POST", body: JSON.stringify(payload || {}) }),
 
   // Official Brawlhalla Public API Database Sync & Save-Safe GitHub Auto-Updater
   getDatabaseStatus: () => req<any>("/api/database/status"),

@@ -12,7 +12,11 @@ from pydantic import BaseModel
 from app.api import automation, careers, org, replays, tournaments, world
 from app.config import DEFAULT_REPLAYS_DIR, FRONTEND_DIST_DIR
 from app.db.database import init_db
-from app.engine.relationships import get_gemini_config_public, save_gemini_config
+from app.engine.relationships import (
+    get_gemini_config_public,
+    save_gemini_config,
+    test_gemini_connection,
+)
 from app.replay.watcher import watcher_manager
 
 
@@ -66,6 +70,11 @@ def get_gemini_config_endpoint() -> dict:
 @app.post("/api/ai/gemini-config")
 def save_gemini_config_endpoint(req: GeminiConfigRequest) -> dict:
     return {"ok": True, **save_gemini_config(req.api_key, req.model)}
+
+
+@app.post("/api/ai/gemini-test")
+def test_gemini_config_endpoint(req: GeminiConfigRequest = GeminiConfigRequest()) -> dict:
+    return test_gemini_connection(api_key=req.api_key, model=req.model)
 
 
 if FRONTEND_DIST_DIR.exists() and (FRONTEND_DIST_DIR / "index.html").exists():

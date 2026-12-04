@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  Brain,
+  CheckCircle2,
   Clock,
   Coffee,
   Film,
   Gift,
   Heart,
   KeyRound,
+  RefreshCw,
   Send,
   Settings,
   Sparkles,
@@ -15,6 +19,14 @@ import {
 } from "lucide-react";
 import { api } from "../api/client";
 import { LegendAvatar } from "./UiKit";
+
+const FALLBACK_MODEL_OPTIONS = [
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash Lite (Recomendado • Rápido)" },
+  { id: "gemini-flash-lite-latest", label: "Gemini Flash-Lite Latest (Estável)" },
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash Lite (Ultra-Rápido)" },
+  { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash (Mais Expressivo)" },
+  { id: "gemini-flash-latest", label: "Gemini Flash Latest" },
+];
 
 export function ZattanaChatModal({
   careerId,
@@ -38,12 +50,21 @@ export function ZattanaChatModal({
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
+  const [aiWarning, setAiWarning] = useState<string | null>(null);
 
   // Gemini API Settings drawer
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState("");
-  const [modelInput, setModelInput] = useState("gemini-2.5-flash");
+  const [modelInput, setModelInput] = useState("gemini-3.5-flash-lite");
   const [savingKey, setSavingKey] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [testResult, setTestResult] = useState<{
+    ok: boolean;
+    model: string;
+    latency_ms: number;
+    sample_reply: string | null;
+    error: string | null;
+  } | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -52,6 +73,7 @@ export function ZattanaChatModal({
       const data = await api.getCharacterRelationship(careerId, characterKey);
       setRel(data);
       if (data?.gemini?.model) setModelInput(data.gemini.model);
+      if (data?.gemini?.last_error) setAiWarning(data.gemini.last_error);
     } catch (err: any) {
       onNotify(err.message, "err");
     } finally {
@@ -68,6 +90,8 @@ export function ZattanaChatModal({
 
   useEffect(() => {
     setLoading(true);
+    setAiWarning(null);
+    setTestResult(null);
     load();
   }, [careerId, characterKey]);
 
@@ -84,6 +108,11 @@ export function ZattanaChatModal({
     try {
       const res = await api.sendCharacterChat(careerId, txt, characterKey);
       if (res.relationship) setRel(res.relationship);
+      if (res.powered_by === "gemini") {
+        setAiWarning(null);
+      } else if (res.ai_error) {
+        setAiWarning(res.ai_error);
+      }
       if (onUpdated) await onUpdated();
     } catch (err: any) {
       setInput(txt);
@@ -109,22 +138,57 @@ export function ZattanaChatModal({
     }
   }
 
+  async function handleTestGemini(overrideKey?: string) {
+    setTestingAi(true);
+    setTestResult(null);
+    try {
+      const res = await api.testGeminiConfig({
+        api_key: (overrideKey ?? apiKeyInput).trim() || undefined,
+        model: modelInput,
+      });
+      setTestResult(res);
+      if (res.ok) {
+        setAiWarning(null);
+        onNotify(`Gemini AI conectado (${res.model} • ${res.latency_ms}ms)!`);
+      } else {
+        setAiWarning(res.error || "Falha ao testar Gemini AI.");
+        onNotify(res.error || "Falha ao conectar com Gemini AI.", "err");
+      }
+    } catch (err: any) {
+      onNotify(err.message, "err");
+    } finally {
+      setTestingAi(false);
+    }
+  }
+
   async function handleSaveGeminiKey(e: React.FormEvent) {
     e.preventDefault();
     setSavingKey(true);
+    setTestResult(null);
     try {
+      const keyToSave = apiKeyInput.trim();
       const res = await api.saveGeminiConfig({
-        api_key: apiKeyInput.trim() || undefined,
+        api_key: keyToSave || undefined,
         model: modelInput,
       });
       setApiKeyInput("");
-      setSettingsOpen(false);
-      onNotify(
-        res.configured
-          ? `Gemini AI ativado (${res.model})! ${rel?.display_name || "Chat"} agora responde com IA generativa.`
-          : "Configuração do Gemini atualizada."
-      );
       await load();
+      if (res.configured) {
+        const check = await api.testGeminiConfig({ model: res.model });
+        setTestResult(check);
+        if (check.ok) {
+          setAiWarning(null);
+          setSettingsOpen(false);
+          onNotify(
+            `Gemini AI validado e ativo (${check.model} • ${check.latency_ms}ms)! ${rel?.display_name || "Chat"} já está respondendo com IA.`
+          );
+        } else {
+          setAiWarning(check.error || "Chave salva, mas o teste falhou.");
+          onNotify(`Chave salva, mas o teste falhou: ${check.error}`, "err");
+        }
+      } else {
+        onNotify("Configuração do Gemini atualizada.");
+      }
     } catch (err: any) {
       onNotify(err.message, "err");
     } finally {
@@ -134,6 +198,8 @@ export function ZattanaChatModal({
 
   async function handleClearGeminiKey() {
     setSavingKey(true);
+    setTestResult(null);
+    setAiWarning(null);
     try {
       await api.saveGeminiConfig({ api_key: "" });
       onNotify("Chave Gemini removida (voltando ao modo local inteligente).");
@@ -154,6 +220,11 @@ export function ZattanaChatModal({
   const minConfessAff = Number(rel?.confess_min_affinity ?? 85);
   const minConfessDays = Number(rel?.confess_min_days ?? 21);
   const daysMet = Number(rel?.days_met ?? 0);
+  const memoriesCount = Number(rel?.memories_count ?? 0);
+  const modelOptions: { id: string; label: string }[] =
+    rel?.gemini?.available_models && rel.gemini.available_models.length > 0
+      ? rel.gemini.available_models
+      : FALLBACK_MODEL_OPTIONS;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
@@ -187,15 +258,19 @@ export function ZattanaChatModal({
                 <button
                   type="button"
                   onClick={() => setSettingsOpen((v) => !v)}
-                  title="Configurar chave da API Gemini"
+                  title="Configurar ou testar a API Google Gemini"
                   className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold cursor-pointer border transition ${
                     rel?.gemini?.configured
-                      ? "bg-cyan-500/15 border-cyan-400/70 text-cyan-300"
+                      ? aiWarning
+                        ? "bg-amber-500/15 border-amber-400/70 text-amber-300"
+                        : "bg-cyan-500/15 border-cyan-400/70 text-cyan-300"
                       : "bg-[#1a2235] border-[#384b6b] text-[#9cb5cc] hover:border-cyan-400 hover:text-cyan-200"
                   }`}
                 >
                   <Sparkles className="w-3 h-3" />
-                  {rel?.gemini?.configured ? "Powered by Gemini AI" : "Powered with Gemini"}
+                  {rel?.gemini?.configured
+                    ? `Gemini AI • ${(rel.gemini.model || "3.5-flash-lite").replace("gemini-", "")}`
+                    : "Configurar Gemini AI"}
                 </button>
               </div>
               {rel && (
@@ -262,6 +337,31 @@ export function ZattanaChatModal({
                 <Heart className="w-3 h-3 text-rose-400" /> Namoro: Afinidade {rel.affinity}/{minConfessAff} • {daysMet}/{minConfessDays} dias
               </span>
             )}
+            {memoriesCount > 0 && (
+              <span
+                title="Memórias marcantes da sua história usadas pela IA para manter continuidade nas conversas"
+                className="inline-flex items-center gap-1 rounded-md bg-[#132238] border border-cyan-500/30 px-2 py-0.5 text-cyan-200 font-num"
+              >
+                <Brain className="w-3 h-3 text-cyan-400" /> {memoriesCount} memórias
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Visible AI Fallback Diagnostic Notice (never silently swallow errors!) */}
+        {aiWarning && rel?.gemini?.configured && !settingsOpen && (
+          <div className="px-4 py-2 bg-amber-950/50 border-b border-amber-500/40 flex items-center justify-between gap-2 text-[11px] text-amber-200">
+            <span className="flex items-center gap-1.5 min-w-0 truncate">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">Gemini indisponível ({aiWarning}) — modo local usado como reserva.</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="shrink-0 rounded px-2 py-0.5 bg-amber-500/20 border border-amber-400/50 text-amber-200 font-bold text-[10px] hover:bg-amber-500/30 cursor-pointer"
+            >
+              Verificar IA
+            </button>
           </div>
         )}
 
@@ -271,25 +371,29 @@ export function ZattanaChatModal({
             onSubmit={handleSaveGeminiKey}
             className="px-4 py-3 bg-[#0e1624] border-b border-[#263854] space-y-2.5 text-xs"
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="font-bold text-cyan-300 flex items-center gap-1.5">
-                <KeyRound className="w-3.5 h-3.5" /> Integração Google Gemini AI (Opcional)
+                <KeyRound className="w-3.5 h-3.5" /> Integração Google Gemini AI
               </span>
               <span className="text-[10px] text-[#8ba5bf]">
                 {rel?.gemini?.configured
-                  ? `Ativo (${rel.gemini.key_hint || "via ambiente"})`
+                  ? `Chave ativa (${rel.gemini.key_hint || "via ambiente"})`
                   : "Usando Persona Local Inteligente"}
               </span>
             </div>
             <p className="text-[11px] text-[#9cb5cc]">
-              Cole sua chave gratuita do Google AI Studio para conversas 100% livres com Gemini. Salva localmente apenas no seu PC (<code>data/gemini_config.json</code>).
+              Cole sua chave gratuita do Google AI Studio para conversas 100% livres com memória da carreira. Salva localmente apenas no seu PC (<code>data/gemini_config.json</code>).
             </p>
             <div className="flex flex-wrap gap-2">
               <input
                 type="password"
                 value={apiKeyInput}
                 onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder="Cole sua Gemini API Key (AIza...)"
+                placeholder={
+                  rel?.gemini?.configured
+                    ? "Nova chave (opcional — deixe vazio para manter a atual)"
+                    : "Cole sua Gemini API Key (AQ... ou AIza...)"
+                }
                 className="flex-1 min-w-[200px] rounded-lg border border-[#2d4563] bg-[#0a1018] px-3 py-1.5 text-xs text-white focus:border-cyan-400 focus:outline-none"
               />
               <select
@@ -297,20 +401,32 @@ export function ZattanaChatModal({
                 onChange={(e) => setModelInput(e.target.value)}
                 className="rounded-lg border border-[#2d4563] bg-[#0a1018] px-2.5 py-1.5 text-xs text-white"
               >
-                <option value="gemini-2.5-flash">gemini-2.5-flash</option>
-                <option value="gemini-2.0-flash">gemini-2.0-flash</option>
+                {modelOptions.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
               </select>
               <button
                 type="submit"
-                disabled={savingKey}
+                disabled={savingKey || testingAi}
                 className="rounded-lg bg-cyan-500 hover:bg-cyan-400 text-[#07131e] font-bold px-3 py-1.5 text-xs uppercase cursor-pointer disabled:opacity-50"
               >
-                Salvar
+                {savingKey ? "Validando..." : "Salvar"}
+              </button>
+              <button
+                type="button"
+                disabled={testingAi || savingKey || (!rel?.gemini?.configured && !apiKeyInput.trim())}
+                onClick={() => handleTestGemini()}
+                className="rounded-lg border border-cyan-400/50 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-200 font-bold px-2.5 py-1.5 text-xs inline-flex items-center gap-1 cursor-pointer disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3 h-3 ${testingAi ? "animate-spin" : ""}`} />
+                Testar IA
               </button>
               {rel?.gemini?.source === "file" && (
                 <button
                   type="button"
-                  disabled={savingKey}
+                  disabled={savingKey || testingAi}
                   onClick={handleClearGeminiKey}
                   className="rounded-lg border border-rose-500/50 text-rose-300 px-2.5 py-1.5 text-xs cursor-pointer"
                 >
@@ -318,6 +434,37 @@ export function ZattanaChatModal({
                 </button>
               )}
             </div>
+            {testResult && (
+              <div
+                className={`rounded-lg px-3 py-2 text-[11px] flex items-start gap-2 border ${
+                  testResult.ok
+                    ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-200"
+                    : "bg-rose-950/50 border-rose-500/40 text-rose-200"
+                }`}
+              >
+                {testResult.ok ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                )}
+                <div className="min-w-0">
+                  {testResult.ok ? (
+                    <>
+                      <div className="font-bold">
+                        Conexão OK • {testResult.model} ({testResult.latency_ms}ms)
+                      </div>
+                      {testResult.sample_reply && (
+                        <div className="text-[10px] opacity-85 mt-0.5 truncate">“{testResult.sample_reply}”</div>
+                      )}
+                    </>
+                  ) : (
+                    <div>
+                      <span className="font-bold">Erro na conexão:</span> {testResult.error}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </form>
         )}
 
