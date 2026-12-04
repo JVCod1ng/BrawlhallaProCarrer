@@ -229,18 +229,27 @@ def update_career_settings(career_id: int, req: UpdateSettingsRequest) -> dict:
             leg = normalize_legend(req.main_legend)
             info = get_legend_info(leg)
             xp_row = conn.execute(
-                "SELECT level FROM player_legend_xp WHERE player_id = ? AND legend_name = ?",
+                "SELECT level, xp FROM player_legend_xp WHERE player_id = ? AND legend_name = ?",
                 (c["user_player_id"], leg),
             ).fetchone()
-            new_mlv = max(1, int(xp_row[0])) if xp_row else 1
+            new_mlv = max(1, int(xp_row["level"])) if xp_row else 1
+            new_mxp = max(0, int(xp_row["xp"])) if xp_row else 0
             conn.execute(
-                "UPDATE players SET main_legend = ?, main_legend_level = ?, weapon1 = ?, weapon2 = ? WHERE id = ?",
-                (leg, new_mlv, info.weapon1, info.weapon2, c["user_player_id"]),
+                "UPDATE players SET main_legend = ?, main_legend_level = ?, main_legend_xp = ?, weapon1 = ?, weapon2 = ? WHERE id = ?",
+                (leg, new_mlv, new_mxp, info.weapon1, info.weapon2, c["user_player_id"]),
             )
             sync_equipped_skin_for_main_legend(conn, career_id, c["user_player_id"])
         if req.secondary_legend:
             leg2 = normalize_legend(req.secondary_legend)
-            conn.execute("UPDATE players SET secondary_legend = ? WHERE id = ?", (leg2, c["user_player_id"]))
+            xp2_row = conn.execute(
+                "SELECT level FROM player_legend_xp WHERE player_id = ? AND legend_name = ?",
+                (c["user_player_id"], leg2),
+            ).fetchone()
+            new_slv = max(1, int(xp2_row["level"])) if xp2_row else 1
+            conn.execute(
+                "UPDATE players SET secondary_legend = ?, secondary_legend_level = ? WHERE id = ?",
+                (leg2, new_slv, c["user_player_id"]),
+            )
     return {"ok": True, "watcher": watcher_manager.status()}
 
 

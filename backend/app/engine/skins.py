@@ -17,25 +17,28 @@ from app.data.skins import (
 
 
 def get_player_legend_levels(conn: sqlite3.Connection, player_id: int) -> dict[str, int]:
-    """Returns a map of {legend_name: highest_known_level} for the given player."""
+    """Returns a map of {legend_name: level} for the given player (using player_legend_xp as truth for User)."""
     levels: dict[str, int] = {}
+    xp_rows = conn.execute(
+        "SELECT legend_name, level FROM player_legend_xp WHERE player_id = ?",
+        (player_id,),
+    ).fetchall()
+    for r in xp_rows:
+        ln = normalize_legend(r["legend_name"])
+        levels[ln] = max(levels.get(ln, 1), int(r["level"] or 1))
+
     p_row = conn.execute(
-        "SELECT main_legend, main_legend_level, secondary_legend, secondary_legend_level FROM players WHERE id = ?",
+        "SELECT is_user, main_legend, main_legend_level, secondary_legend, secondary_legend_level FROM players WHERE id = ?",
         (player_id,),
     ).fetchone()
     if p_row:
-        ml = normalize_legend(p_row["main_legend"])
-        levels[ml] = max(levels.get(ml, 1), int(p_row["main_legend_level"] or 1))
-        if p_row["secondary_legend"]:
-            sl = normalize_legend(p_row["secondary_legend"])
-            levels[sl] = max(levels.get(sl, 1), int(p_row["secondary_legend_level"] or 1))
-
-    for r in conn.execute(
-        "SELECT legend_name, level FROM player_legend_xp WHERE player_id = ?",
-        (player_id,),
-    ).fetchall():
-        ln = normalize_legend(r["legend_name"])
-        levels[ln] = max(levels.get(ln, 1), int(r["level"] or 1))
+        # For User with existing per-legend XP rows, never let stale players.main_legend_level override fresh picks!
+        if int(p_row["is_user"] or 0) == 0 or not xp_rows:
+            ml = normalize_legend(p_row["main_legend"])
+            levels[ml] = max(levels.get(ml, 1), int(p_row["main_legend_level"] or 1))
+            if p_row["secondary_legend"]:
+                sl = normalize_legend(p_row["secondary_legend"])
+                levels[sl] = max(levels.get(sl, 1), int(p_row["secondary_legend_level"] or 1))
     return levels
 
 

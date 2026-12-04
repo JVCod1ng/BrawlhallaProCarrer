@@ -2665,6 +2665,181 @@ def test_v16_gemini_engine_strict_zattana_4nto_gates_and_friend_2v2_cooldown(iso
         assert gap >= 4, f"Friend 2v2 cooldown violated ({gap}d between {invite_dates[i-1]} and {invite_dates[i]})!"
 
 
+def test_v161_zattana_elo_quotes_invite_and_lv100_pick_swap_fixes(isolated_db, tmp_path, monkeypatch):
+    """
+    Regression suite for all three v0.16.1-alpha bugfixes:
+      1. Zattana no longer freezes at 1940 ELO — participates in daily & weekly ladder ticks and moves dynamically!
+      2. Friend nicknames containing double quotes (e.g. `4nto ama Kit>"<`) serialize valid JSON in `friend_2v2_invite`,
+         pre-existing corrupted payloads self-heal on DB init and never crash Accept/Decline, AND Dashboard/Inbox sync!
+      3. Switching 1v1 main legend after hitting Lv. 100 on a previous legend NEVER leaks Lv. 100 XP onto the new pick
+         (neither on the pick card nor after playing a match!).
+    """
+    import json
+    import random
+    import app.engine.relationships as rel_mod
+    from app.engine.meta_2v2 import award_legend_xp, xp_required_for_level
+    from app.engine.profiles import dismiss_friend_invite, refresh_daily_friends_status
+    from app.engine.relationships import ANTO_BH_ID, ZATTANA_BH_ID
+    from app.engine.world_sim import _simulate_npc_ranked_ladder, simulate_daily_micro_tick
+
+    monkeypatch.setattr(rel_mod, "DATA_DIR", tmp_path)
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "BugHunter161",
+            "region": "BRZ",
+            "main_legend": "Wu Shang",
+            "archetype": "All-Rounder",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+    uid = client.get(f"/api/careers/{cid}/dashboard").json()["user"]["id"]
+
+    # --- BUG 1: ZATTANA NO LONGER FROZEN AT 1940 ELO ---
+    with db_mod.get_conn() as conn:
+        z_before = conn.execute(
+            "SELECT id, elo_1v1, wins_1v1, losses_1v1 FROM players WHERE career_id = ? AND brawlhalla_id = ?",
+            (cid, ZATTANA_BH_ID),
+        ).fetchone()
+        assert z_before["elo_1v1"] == 1940
+        z_pid = z_before["id"]
+        rng = random.Random(2026)
+        for _ in range(3):
+            _simulate_npc_ranked_ladder(conn, cid, rng)
+            simulate_daily_micro_tick(conn, cid, rng)
+        z_after = conn.execute(
+            "SELECT elo_1v1, wins_1v1, losses_1v1 FROM players WHERE id = ?", (z_pid,)
+        ).fetchone()
+        assert (z_after["wins_1v1"] + z_after["losses_1v1"]) > (z_before["wins_1v1"] + z_before["losses_1v1"])
+        assert z_after["elo_1v1"] != 1940, "Zattana must climb/move off 1940 ELO dynamically!"
+
+    # --- BUG 2: FRIEND NICK WITH DOUBLE QUOTES (`4nto ama Kit>"<`) + SELF-HEAL CORRUPTED INVITE ---
+    with db_mod.get_conn() as conn:
+        anto = conn.execute(
+            "SELECT id FROM players WHERE career_id = ? AND brawlhalla_id = ?", (cid, ANTO_BH_ID)
+        ).fetchone()
+        anto_pid = anto["id"]
+        # Rename friend to include double quotes just like the beta tester did!
+        conn.execute('UPDATE players SET name = ? WHERE id = ?', ('4nto ama Kit>"<', anto_pid))
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO friends (
+                career_id, player_id, friendship_level, games_played_together,
+                is_online_today, status_text, online_refreshed_date, wants_2v2_today, added_date
+            ) VALUES (?, ?, 3, 2, 1, 'Online • Disponível p/ 2v2', '2026-01-04', 0, '2026-01-04')
+            """,
+            (cid, anto_pid),
+        )
+        # Simulate a legacy corrupted payload_json from pre-v0.16.1
+        bad_payload = f'{{"friend_player_id": {anto_pid}, "friend_name": "4nto ama Kit>"<"}}'
+        cur = conn.execute(
+            """
+            INSERT INTO inbox_messages (career_id, season, week, event_date, category, title, body, payload_json, status, created_at)
+            VALUES (?, 1, 1, '2026-01-05', 'friend_2v2_invite', 'Convite de Amigo: 4nto ama Kit>"< quer jogar Ranked 2v2!', 'Bora 2v2!', ?, 'unread', '2026-01-05T10:00:00')
+            """,
+            (cid, bad_payload),
+        )
+        bad_msg_id = cur.lastrowid
+
+    # 2a. Even BEFORE migration runs, declining the corrupted invite MUST succeed cleanly (never 500 JSONDecodeError!)
+    dec_bad = client.post(f"/api/careers/{cid}/inbox/{bad_msg_id}", json={"action": "decline"})
+    assert dec_bad.status_code == 200 and dec_bad.json()["status"] == "declined"
+
+    # 2b. Verify Self-Healing #12 repairs corrupted payloads on init_db!
+    with db_mod.get_conn() as conn:
+        cur2 = conn.execute(
+            """
+            INSERT INTO inbox_messages (career_id, season, week, event_date, category, title, body, payload_json, status, created_at)
+            VALUES (?, 1, 1, '2026-01-05', 'friend_2v2_invite', 'Convite 2', 'Bora!', ?, 'unread', '2026-01-05T11:00:00')
+            """,
+            (cid, bad_payload),
+        )
+        bad_msg_id2 = cur2.lastrowid
+    db_mod.init_db(isolated_db)
+    with db_mod.get_conn() as conn:
+        repaired = conn.execute("SELECT payload_json FROM inbox_messages WHERE id = ?", (bad_msg_id2,)).fetchone()["payload_json"]
+        parsed = json.loads(repaired)
+        assert parsed["friend_player_id"] == anto_pid and parsed["friend_name"] == '4nto ama Kit>"<'
+
+    # 2c. Accepting from Inbox succeeds cleanly & clears wants_2v2_today!
+    acc_ok = client.post(f"/api/careers/{cid}/inbox/{bad_msg_id2}", json={"action": "accept"})
+    assert acc_ok.status_code == 200 and acc_ok.json()["status"] == "accepted"
+
+    # 2d. Newly generated friend_2v2_invite with `"` in name MUST produce 100% valid JSON!
+    with db_mod.get_conn() as conn:
+        conn.execute("DELETE FROM inbox_messages WHERE career_id = ? AND category = 'friend_2v2_invite'", (cid,))
+        conn.execute("UPDATE friends SET online_refreshed_date = '2026-01-04', wants_2v2_today = 0, invite_dismissed_date = NULL WHERE career_id = ?", (cid,))
+        # Advance across dates until a fresh invite triggers for our quote-named friend
+        triggered_any = False
+        for day_n in range(6, 30):
+            d_str = f"2026-01-{day_n:02d}"
+            tr = refresh_daily_friends_status(conn, cid, d_str, send_inbox_invite=True)
+            if tr:
+                triggered_any = True
+                row_m = conn.execute(
+                    "SELECT payload_json FROM inbox_messages WHERE career_id = ? AND category = 'friend_2v2_invite' AND event_date = ?",
+                    (cid, d_str),
+                ).fetchone()
+                assert row_m is not None
+                p_obj = json.loads(row_m["payload_json"])
+                assert p_obj["friend_player_id"] == anto_pid
+                assert p_obj["friend_name"] == '4nto ama Kit>"<'
+                # Dismissing from Dashboard ALSO resolves the Inbox message!
+                dismiss_friend_invite(conn, cid, anto_pid, inbox_status="declined")
+                st_after = conn.execute(
+                    "SELECT status FROM inbox_messages WHERE career_id = ? AND category = 'friend_2v2_invite' AND event_date = ?",
+                    (cid, d_str),
+                ).fetchone()["status"]
+                assert st_after == "declined"
+                break
+        assert triggered_any, "Expected at least 1 invite to trigger within 24 days!"
+
+    # --- BUG 3: SWITCHING PICK AFTER LV. 100 NEVER LEAKS LV. 100 XP ONTO NEW LEGEND ---
+    # Level Wu Shang to Lv. 100 first!
+    with db_mod.get_conn() as conn:
+        xp100 = award_legend_xp(conn, cid, uid, "Wu Shang", xp_gain=xp_required_for_level(100) + 200, count_game=True, won=True)
+        assert xp100["level"] == 100
+
+    dash_100 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_100["user"]["main_legend"] == "Wu Shang"
+    assert dash_100["user"]["main_legend_level"] == 100
+    assert dash_100["user"]["is_gold_name"] is True
+
+    # Now switch 1v1 main legend to Morgwyn (brand-new unplayed legend!)
+    sw = client.patch(f"/api/careers/{cid}/settings", json={"main_legend": "Morgwyn"})
+    assert sw.status_code == 200
+
+    # IMMEDIATELY check Dashboard & Ranked Overview: Morgwyn MUST be Lv. 1 (0 XP), NOT Lv. 99/100!
+    dash_morg = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_morg["user"]["main_legend"] == "Morgwyn"
+    assert dash_morg["user"]["main_legend_level"] == 1
+    assert dash_morg["user"]["main_legend_xp"]["level"] == 1
+    assert dash_morg["user"]["main_legend_xp"]["xp"] == 0
+    assert dash_morg["user"]["is_gold_name"] is False
+
+    # Play 1 single Ranked 1v1 match on Morgwyn -> Morgwyn MUST stay Lv. 1-2 (NEVER jump to Lv. 100!)
+    rk_res = client.post(f"/api/careers/{cid}/ranked", json={"mode": "1v1", "best_of": 1}).json()
+    sim_res = client.post(f"/api/careers/{cid}/series/{rk_res['series_id']}/simulate-all")
+    assert sim_res.status_code == 200
+
+    dash_after_1 = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_after_1["user"]["main_legend"] == "Morgwyn"
+    assert dash_after_1["user"]["main_legend_level"] <= 3, f"Morgwyn leaked Lv.100 XP! Got Lv.{dash_after_1['user']['main_legend_level']}"
+    assert dash_after_1["user"]["main_legend_xp"]["level"] <= 3
+    assert dash_after_1["user"]["is_gold_name"] is False
+
+    # Switch back to Wu Shang -> Wu Shang STILL keeps Lv. 100 & Golden Name!
+    assert client.patch(f"/api/careers/{cid}/settings", json={"main_legend": "Wu Shang"}).status_code == 200
+    dash_back = client.get(f"/api/careers/{cid}/dashboard").json()
+    assert dash_back["user"]["main_legend_level"] == 100
+    assert dash_back["user"]["is_gold_name"] is True
+
+
+
 
 
 

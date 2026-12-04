@@ -656,16 +656,26 @@ def get_legend_proficiency(conn: sqlite3.Connection, player_id: int, legend_name
     xp = int(row["xp"]) if row else 0
     games = int(row["games_played"]) if row else 0
     wins = int(row["wins"]) if row else 0
-    if xp == 0:
+    if xp == 0 and row is None:
         prow = conn.execute(
-            "SELECT main_legend, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp FROM players WHERE id = ?",
+            "SELECT is_user, main_legend, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp FROM players WHERE id = ?",
             (player_id,),
         ).fetchone()
         if prow and normalize_legend(prow["main_legend"]) == leg:
-            fallback_xp = int(prow["main_xp"] or 0)
-            if fallback_xp <= 0 and int(prow["main_legend_level"] or 1) > 1:
-                fallback_xp = xp_required_for_level(int(prow["main_legend_level"]))
-            xp = max(xp, fallback_xp)
+            # For the user, `player_legend_xp` is the single source of truth per legend!
+            # NEVER inherit stale `players.main_legend_xp` from a previous Lv.100 legend if the user already has legend XP rows!
+            allow_fallback = True
+            if int(prow["is_user"] or 0) == 1:
+                has_any_xp = conn.execute(
+                    "SELECT 1 FROM player_legend_xp WHERE player_id = ? LIMIT 1",
+                    (player_id,),
+                ).fetchone()
+                allow_fallback = not bool(has_any_xp)
+            if allow_fallback:
+                fallback_xp = int(prow["main_xp"] or 0)
+                if fallback_xp <= 0 and int(prow["main_legend_level"] or 1) > 1:
+                    fallback_xp = xp_required_for_level(int(prow["main_legend_level"]))
+                xp = max(xp, fallback_xp)
     lvl, into, span = legend_level_from_xp(xp)
     return {
         "legend_name": leg,
@@ -696,15 +706,28 @@ def award_legend_xp(
         (player_id, leg),
     ).fetchone()
     prow = conn.execute(
-        "SELECT main_legend, secondary_legend, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp, account_level FROM players WHERE id = ?",
+        "SELECT is_user, main_legend, secondary_legend, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp, account_level FROM players WHERE id = ?",
         (player_id,),
     ).fetchone()
+    is_user = bool(prow and int(prow["is_user"] or 0) == 1)
     is_main_leg = bool(prow and normalize_legend(prow["main_legend"]) == leg)
-    base_main_xp = int(prow["main_xp"] or 0) if is_main_leg else 0
-    if is_main_leg and base_main_xp <= 0 and int(prow["main_legend_level"] or 1) > 1:
-        base_main_xp = xp_required_for_level(int(prow["main_legend_level"]))
 
-    old_xp = max(int(row["xp"]) if row else 0, base_main_xp)
+    base_main_xp = 0
+    if is_main_leg and row is None:
+        # For the user, NEVER bleed a previous main legend's XP into a brand-new pick!
+        allow_fallback = True
+        if is_user:
+            has_any_xp = conn.execute(
+                "SELECT 1 FROM player_legend_xp WHERE player_id = ? LIMIT 1",
+                (player_id,),
+            ).fetchone()
+            allow_fallback = not bool(has_any_xp)
+        if allow_fallback:
+            base_main_xp = int(prow["main_xp"] or 0)
+            if base_main_xp <= 0 and int(prow["main_legend_level"] or 1) > 1:
+                base_main_xp = xp_required_for_level(int(prow["main_legend_level"]))
+
+    old_xp = int(row["xp"]) if row else base_main_xp
     old_lvl, _, _ = legend_level_from_xp(old_xp)
     new_xp = old_xp + max(0, int(xp_gain))
     new_lvl, into, span = legend_level_from_xp(new_xp)
@@ -729,18 +752,30 @@ def award_legend_xp(
             (career_id, player_id, leg, new_xp, new_lvl, 1 if count_game else 0, 1 if (count_game and won) else 0),
         )
 
-    # Sync players.main_legend_xp, main_legend_level & account_level so User & NPCs unlock Golden Name at Lv. 100!
+    # Sync players.main_legend_xp, main_legend_level & account_level accurately (NEVER pin to MAX on user pick swaps!)
     if prow:
         if is_main_leg:
-            conn.execute(
-                "UPDATE players SET main_legend_xp = MAX(COALESCE(main_legend_xp, 0), ?), main_legend_level = MAX(main_legend_level, ?) WHERE id = ?",
-                (new_xp, new_lvl, player_id),
-            )
+            if is_user:
+                conn.execute(
+                    "UPDATE players SET main_legend_xp = ?, main_legend_level = ? WHERE id = ?",
+                    (new_xp, new_lvl, player_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE players SET main_legend_xp = MAX(COALESCE(main_legend_xp, 0), ?), main_legend_level = MAX(main_legend_level, ?) WHERE id = ?",
+                    (new_xp, new_lvl, player_id),
+                )
         elif normalize_legend(prow["secondary_legend"]) == leg:
-            conn.execute(
-                "UPDATE players SET secondary_legend_level = MAX(secondary_legend_level, ?) WHERE id = ?",
-                (new_lvl, player_id),
-            )
+            if is_user:
+                conn.execute(
+                    "UPDATE players SET secondary_legend_level = ? WHERE id = ?",
+                    (new_lvl, player_id),
+                )
+            else:
+                conn.execute(
+                    "UPDATE players SET secondary_legend_level = MAX(secondary_legend_level, ?) WHERE id = ?",
+                    (new_lvl, player_id),
+                )
         if count_game and int(prow["account_level"] or 1) < 100 and (new_lvl > old_lvl or xp_gain >= 45):
             conn.execute(
                 "UPDATE players SET account_level = MIN(100, account_level + 1) WHERE id = ?",

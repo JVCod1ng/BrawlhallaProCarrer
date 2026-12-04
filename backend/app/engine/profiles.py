@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 import hashlib
+import json
 import random
 import sqlite3
 from typing import Optional
@@ -506,7 +507,10 @@ def refresh_daily_friends_status(
                     f"Convite de Amigo: {first_inv['name']} quer jogar Ranked 2v2!",
                     f"Seu amigo {first_inv['name']} está online hoje e te chamou para puxar fila Ranked 2v2 juntos! "
                     f"Você pode aceitar direto pela Lista de Amigos no Painel Principal (sem perder sua dupla de Camps!).",
-                    f'{{"friend_player_id": {first_inv["player_id"]}, "friend_name": "{first_inv["name"]}"}}',
+                    json.dumps(
+                        {"friend_player_id": int(first_inv["player_id"]), "friend_name": str(first_inv["name"])},
+                        ensure_ascii=False,
+                    ),
                     now,
                 ),
             )
@@ -613,7 +617,12 @@ def remove_friend(conn: sqlite3.Connection, career_id: int, target_player_id: in
     return {"removed": target_player_id}
 
 
-def dismiss_friend_invite(conn: sqlite3.Connection, career_id: int, friend_player_id: int) -> dict:
+def dismiss_friend_invite(
+    conn: sqlite3.Connection,
+    career_id: int,
+    friend_player_id: int,
+    inbox_status: str = "declined",
+) -> dict:
     career = conn.execute("SELECT career_date FROM careers WHERE id = ?", (career_id,)).fetchone()
     iso_date = career["career_date"] if career else None
     conn.execute(
@@ -625,6 +634,27 @@ def dismiss_friend_invite(conn: sqlite3.Connection, career_id: int, friend_playe
         """,
         (iso_date, career_id, friend_player_id),
     )
+    # Keep Inbox synchronized so accepting/dismissing from Dashboard also resolves the friend_2v2_invite email!
+    safe_status = inbox_status if inbox_status in ("accepted", "declined", "expired") else "declined"
+    pending_rows = conn.execute(
+        """
+        SELECT id, payload_json FROM inbox_messages
+        WHERE career_id = ? AND category = 'friend_2v2_invite' AND status IN ('unread', 'read')
+        """,
+        (career_id,),
+    ).fetchall()
+    for row in pending_rows:
+        raw_p = str(row["payload_json"] or "")
+        pid_match = None
+        try:
+            pid_match = int((json.loads(raw_p) or {}).get("friend_player_id") or 0)
+        except Exception:
+            import re
+            m = re.search(r'"friend_player_id"\s*:\s*(\d+)', raw_p)
+            if m:
+                pid_match = int(m.group(1))
+        if pid_match == int(friend_player_id):
+            conn.execute("UPDATE inbox_messages SET status = ? WHERE id = ?", (safe_status, row["id"]))
     return {"dismissed": friend_player_id}
 
 

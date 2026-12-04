@@ -1032,7 +1032,7 @@ def dismiss_friend_invite_endpoint(career_id: int, target_player_id: int) -> dic
 def play_2v2_with_friend_endpoint(career_id: int, target_player_id: int) -> dict:
     with get_conn() as conn:
         try:
-            dismiss_friend_invite(conn, career_id, target_player_id)
+            dismiss_friend_invite(conn, career_id, target_player_id, inbox_status="accepted")
             sid = create_ranked_series(conn, career_id, mode="2v2", best_of=1, partner_id=target_player_id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -1190,18 +1190,17 @@ def buy_upgrade_endpoint(career_id: int, upgrade_id: int) -> dict:
 
 @router.get("/inbox")
 def get_inbox(career_id: int) -> list[dict]:
+    from app.engine.career import _safe_parse_inbox_payload
+
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM inbox_messages WHERE career_id = ? ORDER BY id DESC LIMIT 50",
+            "SELECT * FROM inbox_messages WHERE career_id = ? ORDER BY CASE WHEN status IN ('unread', 'read') AND category IN ('tournament_invite', 'friend_2v2_invite', 'org_contract_expiring') THEN 0 ELSE 1 END, id DESC LIMIT 80",
             (career_id,),
         ).fetchall()
     out = []
     for r in rows:
         d = dict(r)
-        try:
-            d["payload"] = json.loads(d.pop("payload_json") or "{}")
-        except json.JSONDecodeError:
-            d["payload"] = {}
+        d["payload"] = _safe_parse_inbox_payload(d.pop("payload_json", None))
         out.append(d)
     return out
 

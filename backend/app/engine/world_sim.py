@@ -243,13 +243,64 @@ def recalculate_world_pr(conn: sqlite3.Connection, career_id: int) -> None:
     )
 
 
+def _fetch_priority_ladder_players(conn: sqlite3.Connection, career_id: int) -> list[sqlite3.Row]:
+    """
+    Guarantees that important world NPCs ALWAYS participate in Ranked ladder simulation:
+      - Secret relationship characters (Zattana BH ID 999000777 & unlocked characters)
+      - All of the user's Friends, Duo/Trio partners, and ORG teammates
+      - Any high-OVR rising stars (OVR >= 82) currently sitting below 2200 ELO
+    Prevents characters inserted near the end of `players` (like Zattana at 1940 ELO) from freezing forever!
+    """
+    career = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (career_id,)).fetchone()
+    uid = int(career["user_player_id"]) if career else -1
+    u_org_row = conn.execute("SELECT organization_id FROM players WHERE id = ?", (uid,)).fetchone() if uid > 0 else None
+    u_org_id = int(u_org_row["organization_id"]) if (u_org_row and u_org_row["organization_id"]) else -1
+
+    return conn.execute(
+        """
+        SELECT DISTINCT p.id, p.overall, p.elo_1v1, p.peak_elo_1v1, p.wins_1v1, p.losses_1v1, p.form,
+               p.main_legend_level, COALESCE(p.main_legend_xp, 0) AS main_xp
+        FROM players p
+        WHERE p.career_id = ? AND p.is_user = 0
+          AND (
+              p.brawlhalla_id = 999000777
+              OR (p.overall >= 82 AND p.elo_1v1 < 2200)
+              OR (? > 0 AND p.organization_id = ?)
+              OR p.id IN (SELECT player_id FROM character_relationships WHERE career_id = ?)
+              OR p.id IN (SELECT player_id FROM friends WHERE career_id = ?)
+              OR p.id IN (
+                  SELECT CASE WHEN player1_id = ? THEN player2_id ELSE player1_id END
+                  FROM duos WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?)
+              )
+              OR p.id IN (
+                  SELECT player1_id FROM trios WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+                  UNION
+                  SELECT player2_id FROM trios WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+                  UNION
+                  SELECT player3_id FROM trios WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+              )
+          )
+        """,
+        (
+            career_id,
+            u_org_id, u_org_id,
+            career_id,
+            career_id,
+            uid, career_id, uid, uid,
+            career_id, uid, uid, uid,
+            career_id, uid, uid, uid,
+            career_id, uid, uid, uid,
+        ),
+    ).fetchall()
+
+
 def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: random.Random) -> dict:
     """
     Simulates variable weekly Ranked 1v1, 2v2 & 3v3 matches played by NPCs across all 9 regions!
-    Top 260 players per region + 1,100 random mid/low-rank grinders play games each week,
+    Top 260 players per region + priority NPCs (Zattana, friends, duo/trio/ORG) + 1,100 random grinders play games each week,
     creating real ELO movement, Legend XP growth (unlocking Lv. 100 organically!), and live Valhallan turnover!
     """
-    # 1. Select top 260 per region (fast window query) + 1100 random players across the ladder
+    # 1. Select top 260 per region (fast window query) + priority NPCs + 1100 random players across the full ladder
     top_rows = conn.execute(
         """
         WITH ranked AS (
@@ -266,19 +317,35 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
         (career_id,),
     ).fetchall()
 
+    priority_rows = _fetch_priority_ladder_players(conn, career_id)
     seen_ids = {r["id"] for r in top_rows}
+    merged_base = list(top_rows)
+    for pr in priority_rows:
+        if pr["id"] not in seen_ids:
+            seen_ids.add(pr["id"])
+            merged_base.append(pr)
+
+    # Sample across the entire ID range (not only the lowest IDs!) so tail players also move organically
+    id_bounds = conn.execute(
+        "SELECT MIN(id), MAX(id) FROM players WHERE career_id = ? AND is_user = 0",
+        (career_id,),
+    ).fetchone()
+    min_id = int(id_bounds[0] or 0)
+    max_id = int(id_bounds[1] or min_id)
+    start_id = rng.randint(min_id, max(min_id, max_id - 8000)) if max_id > min_id else min_id
+
     extra_rows = conn.execute(
         """
         SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
                main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp
         FROM players
-        WHERE career_id = ? AND is_user = 0 AND (id % 37 = ? OR id % 53 = ?)
+        WHERE career_id = ? AND is_user = 0 AND id >= ? AND (id % 37 = ? OR id % 53 = ?)
         LIMIT 1100
         """,
-        (career_id, rng.randint(0, 36), rng.randint(0, 52)),
+        (career_id, start_id, rng.randint(0, 36), rng.randint(0, 52)),
     ).fetchall()
 
-    batch_players = list(top_rows) + [r for r in extra_rows if r["id"] not in seen_ids]
+    batch_players = merged_base + [r for r in extra_rows if r["id"] not in seen_ids]
     p_updates: list[tuple[int, int, int, int, int, int, int, int]] = []
     total_1v1_games = 0
 
@@ -906,9 +973,13 @@ def simulate_daily_micro_tick(conn: sqlite3.Connection, career_id: int, rng: ran
         (career_id,),
     ).fetchall()
 
+    priority_daily = _fetch_priority_ladder_players(conn, career_id)
+    seen_daily = {r["id"] for r in top_rows}
+    daily_batch = list(top_rows) + [r for r in priority_daily if r["id"] not in seen_daily]
+
     p_updates: list[tuple[int, int, int, int, int, int, int, int]] = []
     games_total = 0
-    for p in top_rows:
+    for p in daily_batch:
         if rng.random() > 0.68:
             continue
         games = rng.randint(3, 9)

@@ -403,6 +403,71 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             normalize_legacy_official_titles(conn, cid)
             ensure_zattana_in_career(conn, cid)
 
+            # Self-healing #12 (v0.16.1):
+            #   a) Repair any corrupted friend_2v2_invite payload_json (from nicknames containing double quotes like `4nto ama Kit>"<`)
+            #      and expire past-date unanswered friend_2v2_invite messages so stuck invites clear cleanly!
+            #   b) Resync user's players.main_legend_xp & main_legend_level from player_legend_xp to eliminate stale Lv.100 XP carryover!
+            import json as _json
+            import re as _re
+
+            c_meta = conn.execute(
+                "SELECT career_date, user_player_id FROM careers WHERE id = ?", (cid,)
+            ).fetchone()
+            c_date = (c_meta["career_date"] if c_meta else None) or "2026-01-05"
+            c_uid = int(c_meta["user_player_id"]) if c_meta else 0
+
+            bad_msgs = conn.execute(
+                "SELECT id, category, payload_json, event_date, status FROM inbox_messages WHERE career_id = ? AND category = 'friend_2v2_invite'",
+                (cid,),
+            ).fetchall()
+            for bm in bad_msgs:
+                raw_p = str(bm["payload_json"] or "")
+                try:
+                    _json.loads(raw_p or "{}")
+                except Exception:
+                    m_id = _re.search(r'"friend_player_id"\s*:\s*(\d+)', raw_p)
+                    if m_id:
+                        f_pid = int(m_id.group(1))
+                        fn_row = conn.execute("SELECT name FROM players WHERE id = ?", (f_pid,)).fetchone()
+                        f_name = str(fn_row["name"]) if fn_row else "Amigo"
+                        fixed_json = _json.dumps({"friend_player_id": f_pid, "friend_name": f_name}, ensure_ascii=False)
+                        conn.execute("UPDATE inbox_messages SET payload_json = ? WHERE id = ?", (fixed_json, bm["id"]))
+                    else:
+                        conn.execute(
+                            "UPDATE inbox_messages SET payload_json = '{}', status = 'expired' WHERE id = ?",
+                            (bm["id"],),
+                        )
+            conn.execute(
+                """
+                UPDATE inbox_messages
+                SET status = 'expired'
+                WHERE career_id = ? AND category = 'friend_2v2_invite'
+                  AND status IN ('unread', 'read')
+                  AND COALESCE(event_date, '') < ?
+                """,
+                (cid, c_date),
+            )
+
+            if c_uid > 0:
+                has_u_xp = conn.execute(
+                    "SELECT 1 FROM player_legend_xp WHERE player_id = ? LIMIT 1", (c_uid,)
+                ).fetchone()
+                if has_u_xp:
+                    u_leg_row = conn.execute("SELECT main_legend FROM players WHERE id = ?", (c_uid,)).fetchone()
+                    if u_leg_row:
+                        from app.data.legends import normalize_legend
+                        u_ml = normalize_legend(u_leg_row["main_legend"])
+                        u_xp_row = conn.execute(
+                            "SELECT level, xp FROM player_legend_xp WHERE player_id = ? AND legend_name = ?",
+                            (c_uid, u_ml),
+                        ).fetchone()
+                        sync_lv = max(1, int(u_xp_row["level"])) if u_xp_row else 1
+                        sync_xp = max(0, int(u_xp_row["xp"])) if u_xp_row else 0
+                        conn.execute(
+                            "UPDATE players SET main_legend_level = ?, main_legend_xp = ? WHERE id = ?",
+                            (sync_lv, sync_xp, c_uid),
+                        )
+
 
 def init_db(db_path: Optional[Path] = None) -> None:
     target = Path(db_path) if db_path is not None else DB_PATH

@@ -337,8 +337,28 @@ def evaluate_duo_invite(
     }
 
 
+def _safe_parse_inbox_payload(raw_json: Optional[str]) -> dict:
+    """Safely parses inbox payload_json, even recovering legacy malformed quotes in friend nicknames."""
+    raw = str(raw_json or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        import re
+        out: dict = {}
+        m_id = re.search(r'"friend_player_id"\s*:\s*(\d+)', raw)
+        if m_id:
+            out["friend_player_id"] = int(m_id.group(1))
+        m_name = re.search(r'"friend_name"\s*:\s*"(.*)"\s*\}', raw)
+        if m_name:
+            out["friend_name"] = m_name.group(1)
+        return out
+
+
 def respond_inbox_message(conn: sqlite3.Connection, career_id: int, message_id: int, action: str) -> dict:
-    """Accepts or declines an inbox offer (org_offer, sponsor_offer) or marks read."""
+    """Accepts or declines an inbox offer (org_offer, sponsor_offer, friend_2v2_invite, tournament_invite) or marks read."""
     msg = conn.execute(
         "SELECT * FROM inbox_messages WHERE id = ? AND career_id = ?", (message_id, career_id)
     ).fetchone()
@@ -353,10 +373,16 @@ def respond_inbox_message(conn: sqlite3.Connection, career_id: int, message_id: 
     if msg["status"] in ("accepted", "declined", "expired"):
         raise ValueError("Esta proposta já foi respondida")
 
-    payload = json.loads(msg["payload_json"] or "{}")
+    payload = _safe_parse_inbox_payload(msg["payload_json"])
 
     if action == "decline":
         conn.execute("UPDATE inbox_messages SET status = 'declined' WHERE id = ?", (message_id,))
+        if msg["category"] == "friend_2v2_invite":
+            f_pid = payload.get("friend_player_id")
+            if f_pid:
+                from app.engine.profiles import dismiss_friend_invite
+                dismiss_friend_invite(conn, career_id, int(f_pid), inbox_status="declined")
+            return {"status": "declined", "category": "friend_2v2_invite"}
         if msg["category"] == "tournament_invite":
             from app.engine.season import launch_single_tournament
 
@@ -474,14 +500,16 @@ def respond_inbox_message(conn: sqlite3.Connection, career_id: int, message_id: 
         return {"status": "accepted", "category": "org_contract_expiring", **res}
 
     elif msg["category"] == "friend_2v2_invite":
+        from app.engine.profiles import dismiss_friend_invite
         from app.engine.season import create_ranked_series
 
-        f_pid = int(payload["friend_player_id"])
+        f_pid = payload.get("friend_player_id")
+        if not f_pid:
+            conn.execute("UPDATE inbox_messages SET status = 'expired' WHERE id = ?", (message_id,))
+            raise ValueError("Este convite antigo expirou e foi removido da sua caixa de entrada.")
+        f_pid = int(f_pid)
         sid = create_ranked_series(conn, career_id, mode="2v2", best_of=1, partner_id=f_pid)
-        conn.execute(
-            "UPDATE friends SET wants_2v2_today = 0 WHERE career_id = ? AND player_id = ?",
-            (career_id, f_pid),
-        )
+        dismiss_friend_invite(conn, career_id, f_pid, inbox_status="accepted")
         conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE id = ?", (message_id,))
         return {"status": "accepted", "category": "friend_2v2_invite", "series_id": sid}
 
