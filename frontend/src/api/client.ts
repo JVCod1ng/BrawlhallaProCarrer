@@ -637,4 +637,17 @@ export const api = {
   backupSaves: () => req<any>("/api/updater/backup", { method: "POST" }),
   applyUpdate: (download_url: string) =>
     req<any>("/api/updater/apply", { method: "POST", body: JSON.stringify({ download_url }) }),
+
+  // Discord Rich Presence (non-blocking — never interrupts gameplay)
+  getDiscordStatus: () => req<any>("/api/discord/status"),
+  updateDiscordPresence: (payload: {
+    career_id: number | null;
+    tab: string;
+    series_id?: number | null;
+  }) =>
+    fetch("/api/discord/presence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => undefined),
 };

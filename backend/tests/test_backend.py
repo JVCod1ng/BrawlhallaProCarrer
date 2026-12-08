@@ -3816,6 +3816,77 @@ def test_v17_phase3_worldcup_crew_press_bcx_org_and_creator(isolated_db):
         assert _win_probability(95.0, 83.0, involves_user=False) >= 0.95
 
 
+def test_discord_rich_presence_endpoints(isolated_db):
+    """Verifies Discord Rich Presence payload builder & API endpoints:
+    - Uses ONLY the public Application ID (1579982729850785885)
+    - ZERO buttons, ZERO GitHub links, ZERO secret character leaks
+    - Clean PT-BR presence updates for Menu, Dashboard, Ranked, Camps, Matchday, etc.
+    """
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "RpcTester",
+            "region": "BRZ",
+            "main_legend": "Priya",
+            "archetype": "Rushdown",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+
+    # 1. Menu presence (no career selected)
+    m_res = client.post("/api/discord/presence", json={"career_id": None, "tab": "menu"})
+    assert m_res.status_code == 200
+    assert m_res.json()["details"] == "No Menu Principal"
+    assert m_res.json()["state"] == "Escolhendo carreira"
+
+    # 2. Active career tabs
+    for tab_name, expected_fragment in [
+        ("dashboard", "RpcTester"),
+        ("ranked", "Fila Ranked"),
+        ("tournaments", "Campeonatos"),
+        ("org", "Gerenciando ORG"),
+        ("content", "Estúdio de Conteúdo"),
+        ("hub", "Pro Shop & Skins"),
+        ("duo", "Duo 2v2"),
+        ("trio", "Trio 3v3"),
+        ("rankings", "Rankings Globais"),
+        ("calendar", "Calendário"),
+        ("inbox", "Caixa de Entrada"),
+        ("profile", "Inspecionando Perfil"),
+    ]:
+        p_res = client.post("/api/discord/presence", json={"career_id": cid, "tab": tab_name})
+        assert p_res.status_code == 200
+        body = p_res.json()
+        assert expected_fragment in body["details"]
+        combined = f"{body['details']} {body['state']}".lower()
+        assert "github" not in combined
+        assert "zattana" not in combined
+        assert "4nto" not in combined
+
+    # 3. Matchday presence (Ranked 1v1 series)
+    rk = client.post(f"/api/careers/{cid}/ranked", json={"mode": "1v1", "best_of": 1})
+    assert rk.status_code == 200
+    sid = rk.json()["series_id"]
+    md_res = client.post("/api/discord/presence", json={"career_id": cid, "tab": "matchday", "series_id": sid})
+    assert md_res.status_code == 200
+    assert "Ranked 1V1" in md_res.json()["details"]
+
+    # 4. Status inspection: public client_id only, ZERO buttons, ZERO GitHub links!
+    st = client.get("/api/discord/status")
+    assert st.status_code == 200
+    st_json = st.json()
+    assert st_json["client_id"] == "1579982729850785885"
+    assert set(st_json.keys()) == {"enabled", "connected", "client_id", "assets_available", "activity"}
+    act = st_json["activity"]
+    assert act is not None
+    assert "buttons" not in act
+    assert "github" not in str(st_json).lower()
+
+
+
 
 
 

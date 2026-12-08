@@ -195,6 +195,7 @@ def main() -> None:
         "app.main",
         "app.version",
         "app.updater",
+        "app.discord_rpc",
         "app.data.top_legends",
         "app.data.ranked_beasts_roster",
         "app.engine.profiles",

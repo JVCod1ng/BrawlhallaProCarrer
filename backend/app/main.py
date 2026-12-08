@@ -11,7 +11,8 @@ from pydantic import BaseModel
 
 from app.api import automation, careers, org, replays, tournaments, world
 from app.config import DEFAULT_REPLAYS_DIR, FRONTEND_DIST_DIR
-from app.db.database import init_db
+from app.db.database import get_conn, init_db
+from app.discord_rpc import build_career_presence_payload, discord_presence
 from app.engine.relationships import (
     get_gemini_config_public,
     save_gemini_config,
@@ -24,9 +25,11 @@ from app.replay.watcher import watcher_manager
 async def lifespan(_app: FastAPI):
     init_db()
     watcher_manager.start(DEFAULT_REPLAYS_DIR)
+    discord_presence.start()
     try:
         yield
     finally:
+        discord_presence.stop()
         watcher_manager.stop()
 
 
@@ -57,9 +60,36 @@ class GeminiConfigRequest(BaseModel):
     model: str | None = None
 
 
+class DiscordPresenceRequest(BaseModel):
+    career_id: int | None = None
+    tab: str = "dashboard"
+    series_id: int | None = None
+
+
 @app.get("/api/health")
 def health() -> dict:
     return {"status": "ok", "service": "pro-brawlhalla-career"}
+
+
+@app.get("/api/discord/status")
+def discord_status_endpoint() -> dict:
+    return discord_presence.status()
+
+
+@app.post("/api/discord/presence")
+def discord_presence_endpoint(req: DiscordPresenceRequest) -> dict:
+    if req.career_id is None:
+        res = discord_presence.set_menu_presence()
+        return {"ok": True, **res}
+    with get_conn() as conn:
+        payload = build_career_presence_payload(conn, req.career_id, req.tab, req.series_id)
+    res = discord_presence.update(
+        details=payload["details"],
+        state=payload["state"],
+        rank_tier_key=payload["rank_tier_key"],
+        small_text=payload["small_text"],
+    )
+    return {"ok": True, **res}
 
 
 @app.get("/api/ai/gemini-config")

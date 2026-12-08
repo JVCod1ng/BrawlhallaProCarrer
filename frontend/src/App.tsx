@@ -158,6 +158,30 @@ export default function App() {
     }
   }, [activeCareerId]);
 
+  useEffect(() => {
+    if (activeCareerId === null) {
+      api.updateDiscordPresence({ career_id: null, tab: "menu", series_id: null });
+      return;
+    }
+    api.updateDiscordPresence({
+      career_id: activeCareerId,
+      tab,
+      series_id: tab === "matchday" ? matchdaySeriesId : null,
+    });
+  }, [
+    activeCareerId,
+    tab,
+    matchdaySeriesId,
+    dashboard?.user?.elo_1v1,
+    dashboard?.user?.overall,
+    dashboard?.user?.main_legend,
+    dashboard?.user?.main_legend_level,
+    dashboard?.user?.tagged_name,
+    dashboard?.user?.org_name,
+    dashboard?.career?.date_compact,
+    dashboard?.career?.bootcamp_region,
+  ]);
+
   if (!meta) {
     return (
       <div className="min-h-screen flex items-center justify-center text-[#7ae4e7]">
