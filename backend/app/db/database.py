@@ -12,7 +12,7 @@ from app.data.pr_2026 import (
     SECRET_PRODIGY_POTENTIAL,
     SECRET_PRODIGY_SECONDARY_LEGEND,
 )
-from app.data.real_players import UPGRADE_CATALOG
+from app.data.real_players import DEPRECATED_UPGRADE_CODES, UPGRADE_CATALOG
 
 SCHEMA_PATH = (BUNDLE_DIR / "app" / "db" / "schema.sql") if IS_FROZEN else (Path(__file__).resolve().parent / "schema.sql")
 
@@ -116,6 +116,25 @@ MIGRATIONS = [
     ("character_relationships", "base_overall", "ALTER TABLE character_relationships ADD COLUMN base_overall INTEGER NOT NULL DEFAULT 76"),
     ("character_relationships", "base_potential", "ALTER TABLE character_relationships ADD COLUMN base_potential INTEGER NOT NULL DEFAULT 79"),
     ("character_chat_messages", "is_read", "ALTER TABLE character_chat_messages ADD COLUMN is_read INTEGER NOT NULL DEFAULT 1"),
+    ("careers", "last_meta_split_key", "ALTER TABLE careers ADD COLUMN last_meta_split_key TEXT DEFAULT NULL"),
+    ("careers", "last_awards_split_key", "ALTER TABLE careers ADD COLUMN last_awards_split_key TEXT DEFAULT NULL"),
+    ("careers", "last_generation_year", "ALTER TABLE careers ADD COLUMN last_generation_year INTEGER DEFAULT NULL"),
+    ("careers", "last_shuffle_year", "ALTER TABLE careers ADD COLUMN last_shuffle_year INTEGER DEFAULT NULL"),
+    ("players", "top_legends_json", "ALTER TABLE players ADD COLUMN top_legends_json TEXT DEFAULT NULL"),
+    ("players", "age", "ALTER TABLE players ADD COLUMN age INTEGER NOT NULL DEFAULT 19"),
+    ("players", "is_newgen", "ALTER TABLE players ADD COLUMN is_newgen INTEGER NOT NULL DEFAULT 0"),
+    ("players", "spawned_year", "ALTER TABLE players ADD COLUMN spawned_year INTEGER DEFAULT NULL"),
+    ("players", "career_phase", "ALTER TABLE players ADD COLUMN career_phase TEXT NOT NULL DEFAULT 'normal'"),
+    ("players", "phase_weeks_left", "ALTER TABLE players ADD COLUMN phase_weeks_left INTEGER NOT NULL DEFAULT 0"),
+    ("players", "lan_factor", "ALTER TABLE players ADD COLUMN lan_factor INTEGER NOT NULL DEFAULT 75"),
+    ("series", "crew_state_json", "ALTER TABLE series ADD COLUMN crew_state_json TEXT DEFAULT NULL"),
+    ("tournaments", "bcx_stage", "ALTER TABLE tournaments ADD COLUMN bcx_stage TEXT DEFAULT NULL"),
+    ("tournaments", "bcx_unlock_date", "ALTER TABLE tournaments ADD COLUMN bcx_unlock_date TEXT DEFAULT NULL"),
+    ("organizations", "academy_level", "ALTER TABLE organizations ADD COLUMN academy_level INTEGER NOT NULL DEFAULT 1"),
+    ("organizations", "media_level", "ALTER TABLE organizations ADD COLUMN media_level INTEGER NOT NULL DEFAULT 1"),
+    ("organizations", "is_super_org", "ALTER TABLE organizations ADD COLUMN is_super_org INTEGER NOT NULL DEFAULT 0"),
+    ("organizations", "is_defunct", "ALTER TABLE organizations ADD COLUMN is_defunct INTEGER NOT NULL DEFAULT 0"),
+    ("careers", "last_org_economy_date", "ALTER TABLE careers ADD COLUMN last_org_economy_date TEXT DEFAULT NULL"),
 ]
 
 
@@ -137,6 +156,11 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tournaments_series_key ON tournaments(career_id, series_key);")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tournaments_career_date ON tournaments(career_id, event_date);")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_players_legend_xp ON players(career_id, main_legend, main_legend_xp DESC);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_season_awards_split ON season_awards(career_id, split_key, award_type, rank_num);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_season_awards_player ON season_awards(career_id, player_id, id DESC);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_rivalries_career ON rivalries(career_id, is_official DESC, intensity DESC);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_hall_of_fame_career ON career_hall_of_fame(career_id, year DESC, id DESC);")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_players_newgen ON players(career_id, is_newgen, overall DESC);")
 
     # Self-healing #1: fix duos.region for NPC duos created before the region column existed
     conn.execute(
@@ -193,9 +217,33 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         ),
     )
 
-    # Self-healing #4: insert any new UPGRADE_CATALOG items into existing careers seamlessly
+    # Self-healing #4: sync personal Shop UPGRADE_CATALOG (clean unpurchased deprecated conflicting items,
+    # refresh unpurchased labels/costs, and insert all new personal upgrades while keeping purchased legacy items intact!)
     career_ids = [r[0] for r in conn.execute("SELECT id FROM careers").fetchall()]
     if career_ids:
+        if DEPRECATED_UPGRADE_CODES:
+            ph = ",".join("?" for _ in DEPRECATED_UPGRADE_CODES)
+            conn.execute(
+                f"DELETE FROM upgrades WHERE purchased = 0 AND code IN ({ph})",
+                DEPRECATED_UPGRADE_CODES,
+            )
+        for u in UPGRADE_CATALOG:
+            conn.execute(
+                """
+                UPDATE upgrades
+                SET name = ?, category = ?, description = ?, cost = ?, effect_type = ?, effect_value = ?
+                WHERE code = ? AND purchased = 0
+                """,
+                (u["name"], u["category"], u["description"], u["cost"], u["effect_type"], u["effect_value"], u["code"]),
+            )
+            conn.execute(
+                """
+                UPDATE upgrades
+                SET name = ?, category = ?, description = ?
+                WHERE code = ? AND purchased = 1
+                """,
+                (u["name"], u["category"], u["description"], u["code"]),
+            )
         rows_to_insert = [
             (cid, u["code"], u["name"], u["category"], u["description"], u["cost"], u["effect_type"], u["effect_value"])
             for cid in career_ids
@@ -270,8 +318,9 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
             if max_pr <= 0:
                 recalculate_world_pr(conn, cid)
 
-            # Self-healing #7 (v9): Eliminate cross-server/alt-nick clones, demote impersonators,
-            # apply real Account/Legend Levels (Lv.100 Golden Names!) and historical BCX/Midseason Champion Icons!
+            # Self-healing #7 (v9/v10): Eliminate cross-server/alt-nick clones & deleted smurf ID 133116115.
+            # IMPORTANT (v0.17.0): NEVER trigger enrichment just because an 88+ OVR player is <2000 ELO
+            # (that happens naturally after every 6-month Ranked Split Reset and previously wiped ORG OVR/POT!).
             has_dupes = conn.execute(
                 """
                 SELECT 1 FROM players
@@ -284,27 +333,15 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                 "SELECT COALESCE(MAX(bcx_titles_1v1 + bcx_titles_2v2), 0) FROM players WHERE career_id = ?",
                 (cid,),
             ).fetchone()[0]
-            has_impersonator = conn.execute(
-                """
-                SELECT 1 FROM players
-                WHERE career_id = ? AND is_user = 0 AND elo_1v1 < 2000 AND overall >= 88
-                LIMIT 1
-                """,
-                (cid,),
-            ).fetchone()
-            # v10 check: refresh if 'i think' smurf still exists OR yüz doesn't have his 2026 recent main Ember yet!
             has_v10_stale = conn.execute(
                 """
                 SELECT 1 FROM players
-                WHERE career_id = ? AND is_user = 0 AND (
-                    brawlhalla_id = 133116115
-                    OR (brawlhalla_id = 5989758 AND main_legend != 'Ember')
-                )
+                WHERE career_id = ? AND is_user = 0 AND brawlhalla_id = 133116115
                 LIMIT 1
                 """,
                 (cid,),
             ).fetchone()
-            if has_dupes or max_major == 0 or has_impersonator or has_v10_stale:
+            if has_dupes or max_major == 0 or has_v10_stale:
                 from app.data.pro_enrichment import clean_existing_career_duplicates_and_enrich
                 clean_existing_career_duplicates_and_enrich(conn, cid)
 
@@ -468,6 +505,414 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                             (sync_lv, sync_xp, c_uid),
                         )
 
+            # Self-healing #13 (v0.17.0):
+            #   a) Restore ORG members' lost Dynamic Potential / OVR if a prior post-reset enrichment wiped them!
+            #   b) Backfill validated Top-5 Legend Mastery (`players.top_legends_json`) for existing saves!
+            org_grown_rows = conn.execute(
+                """
+                SELECT ct.player_id, ct.potential_growth_org, p.brawlhalla_id, p.overall, p.potential,
+                       p.neutral, p.punish, p.edgeguard, p.mental, p.teamplay
+                FROM contracts ct
+                JOIN organizations o ON o.id = ct.organization_id
+                JOIN players p ON p.id = ct.player_id
+                WHERE ct.career_id = ? AND o.is_user_owned = 1 AND ct.status = 'active'
+                  AND p.is_user = 0 AND COALESCE(ct.potential_growth_org, 0) > 0
+                """,
+                (cid,),
+            ).fetchall()
+
+            master_by_bhid: dict[int, dict] | None = None
+            if org_grown_rows or conn.execute(
+                "SELECT 1 FROM players WHERE career_id = ? AND is_user = 0 AND (top_legends_json IS NULL OR top_legends_json = '') LIMIT 1",
+                (cid,),
+            ).fetchone():
+                from app.data.api_sync import load_master_cache
+                mc = load_master_cache()
+                master_by_bhid = {}
+                if mc and mc.get("players"):
+                    for mp in mc["players"]:
+                        mbh = mp.get("brawlhalla_id")
+                        if mbh is not None:
+                            master_by_bhid[int(mbh)] = mp
+
+            if org_grown_rows and master_by_bhid is not None:
+                for gr in org_grown_rows:
+                    growth = int(gr["potential_growth_org"] or 0)
+                    bh = int(gr["brawlhalla_id"]) if gr["brawlhalla_id"] is not None else None
+                    mp = master_by_bhid.get(bh) if bh is not None else None
+                    base_pot = int(mp.get("potential") or gr["potential"]) if mp else int(gr["potential"])
+                    base_ovr = int(mp.get("overall") or gr["overall"]) if mp else int(gr["overall"])
+                    expected_min_pot = min(99, max(base_pot, int(gr["potential"])) + growth) if int(gr["potential"]) <= base_pot + 1 else int(gr["potential"])
+                    if int(gr["potential"]) < expected_min_pot:
+                        restored_ovr = min(
+                            expected_min_pot,
+                            max(int(gr["overall"]), base_ovr + max(1, round(growth * 0.72))),
+                        )
+                        ovr_lift = max(0, restored_ovr - int(gr["overall"]))
+                        conn.execute(
+                            """
+                            UPDATE players
+                            SET potential = MAX(potential, ?),
+                                overall = MAX(overall, ?),
+                                neutral = MIN(99, MAX(neutral, neutral + ?)),
+                                punish = MIN(99, MAX(punish, punish + ?)),
+                                edgeguard = MIN(99, MAX(edgeguard, edgeguard + ?)),
+                                mental = MIN(99, MAX(mental, mental + ?)),
+                                teamplay = MIN(99, MAX(teamplay, teamplay + ?))
+                            WHERE id = ?
+                            """,
+                            (
+                                expected_min_pot, restored_ovr,
+                                ovr_lift, ovr_lift, ovr_lift, ovr_lift, ovr_lift,
+                                gr["player_id"],
+                            ),
+                        )
+
+            missing_top5 = conn.execute(
+                """
+                SELECT id, brawlhalla_id, main_legend, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp,
+                       secondary_legend, secondary_legend_level, overall
+                FROM players
+                WHERE career_id = ? AND is_user = 0 AND (top_legends_json IS NULL OR top_legends_json = '')
+                """,
+                (cid,),
+            ).fetchall()
+            if missing_top5:
+                from app.data.top_legends import normalize_top_legends_pool
+                top5_updates: list[tuple[str, int]] = []
+                for mr in missing_top5:
+                    bh = int(mr["brawlhalla_id"]) if mr["brawlhalla_id"] is not None else None
+                    mp = (master_by_bhid or {}).get(bh) if bh is not None else None
+                    raw_pool = mp.get("top_legends") if mp else None
+                    pool = normalize_top_legends_pool(
+                        raw_pool,
+                        mr["main_legend"],
+                        int(mr["main_legend_level"] or 15),
+                        int(mr["main_xp"] or 0),
+                        secondary_legend=mr["secondary_legend"],
+                        secondary_level=int(mr["secondary_legend_level"] or 10),
+                        overall=int(mr["overall"] or 70),
+                        seed_val=bh if bh is not None else int(mr["id"]),
+                    )
+                    top5_updates.append((_json.dumps(pool, ensure_ascii=False, separators=(",", ":")), mr["id"]))
+                if top5_updates:
+                    conn.executemany("UPDATE players SET top_legends_json = ? WHERE id = ?", top5_updates)
+
+            # Self-healing #14 (v0.17.0 Fase 2): Calibrate realistic Age & LAN Factor + initial Hall of Fame entry on existing saves!
+            if ("players", "lan_factor") in added_cols or conn.execute(
+                "SELECT COUNT(*) FROM players WHERE career_id = ? AND is_user = 0 AND age = 19 AND lan_factor = 75",
+                (cid,),
+            ).fetchone()[0] > 200:
+                conn.execute(
+                    """
+                    UPDATE players
+                    SET age = CASE
+                            WHEN is_user = 1 THEN 17
+                            WHEN is_retired_legend = 1 THEN 27 + (ABS(id * 13) % 6)
+                            WHEN (bcx_titles_1v1 + bcx_titles_2v2 + midseason_titles_1v1 + midseason_titles_2v2) > 0 THEN 21 + (ABS(id * 17) % 6)
+                            WHEN overall >= 88 THEN 18 + (ABS(id * 19) % 8)
+                            ELSE 16 + (ABS(id * 23) % 10)
+                        END,
+                        lan_factor = CASE
+                            WHEN is_user = 1 THEN 76
+                            WHEN (bcx_titles_1v1 + bcx_titles_2v2) > 0 THEN MIN(99, 89 + (ABS(id * 11) % 9))
+                            WHEN (midseason_titles_1v1 + midseason_titles_2v2) > 0 THEN MIN(96, 84 + (ABS(id * 13) % 9))
+                            WHEN is_retired_legend = 1 THEN 84 + (ABS(id * 7) % 10)
+                            ELSE MAX(54, MIN(92, 60 + ((overall - 60) / 2) + (ABS(id * 29) % 21) - 8))
+                        END
+                    WHERE career_id = ?
+                    """,
+                    (cid,),
+                )
+
+            has_hof = conn.execute("SELECT 1 FROM career_hall_of_fame WHERE career_id = ? LIMIT 1", (cid,)).fetchone()
+            if not has_hof:
+                from app.engine.longevity import seed_initial_hall_of_fame
+                seed_initial_hall_of_fame(conn, cid)
+
+        # Self-healing #15: Reorganize old fictional sponsors into real Streamer/Esports brands (preserving active deals!)
+        from app.data.real_players import SPONSOR_CATALOG
+        old_to_new = {
+            "HyperPulse Peripherals": "HyperX",
+            "Valkyrie Energy": "G FUEL",
+            "Aegis Pro Chairs": "Elgato",
+            "NordicFiber 10G": "NordVPN",
+            "Asgard Hardware": "Corsair",
+            "Odin Apparel": "Red Bull",
+        }
+        for c_r in conn.execute("SELECT id FROM careers").fetchall():
+            cid = c_r["id"]
+            existing_sp = {
+                r["name"]: r["id"]
+                for r in conn.execute("SELECT id, name FROM sponsors WHERE career_id = ?", (cid,)).fetchall()
+            }
+            for old_nm, new_nm in old_to_new.items():
+                if old_nm in existing_sp and new_nm not in existing_sp:
+                    cat_row = next((s for s in SPONSOR_CATALOG if s["name"] == new_nm), None)
+                    if cat_row:
+                        conn.execute(
+                            """
+                            UPDATE sponsors
+                            SET name = ?, category = ?, tier = ?, weekly_payout = ?, podium_bonus = ?, min_fanbase = ?
+                            WHERE id = ?
+                            """,
+                            (
+                                cat_row["name"], cat_row["category"], cat_row["tier"],
+                                cat_row["weekly_payout"], cat_row["podium_bonus"], cat_row["min_fanbase"],
+                                existing_sp[old_nm],
+                            ),
+                        )
+                        existing_sp[new_nm] = existing_sp.pop(old_nm)
+            for sp_cat in SPONSOR_CATALOG:
+                if sp_cat["name"] not in existing_sp:
+                    conn.execute(
+                        """
+                        INSERT INTO sponsors (career_id, name, category, tier, weekly_payout, podium_bonus, min_fanbase, weeks_remaining, is_active)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0)
+                        """,
+                        (
+                            cid, sp_cat["name"], sp_cat["category"], sp_cat["tier"],
+                            sp_cat["weekly_payout"], sp_cat["podium_bonus"], sp_cat["min_fanbase"],
+                        ),
+                    )
+
+        # Self-healing #16:
+        #   a) Purge Ranked-only rivalries (rivalries are strictly Camp-exclusive now!)
+        #   b) Sanitize any overflowed creator profiles from pre-fix exponential multipliers (>5M subs)
+        #   c) Inject & sync Ranked Beasts (Clan 2481209) + 5 Priority Corehalla profiles on existing saves!
+        conn.execute("DELETE FROM rivalries WHERE COALESCE(camp_meetings, 0) <= 0")
+
+        overflow_cps = conn.execute(
+            "SELECT career_id FROM creator_profiles WHERE yt_subs > 5000000"
+        ).fetchall()
+        for ocp in overflow_cps:
+            ocid = ocp["career_id"]
+            conn.execute(
+                """
+                UPDATE creator_profiles
+                SET yt_subs = MIN(yt_subs, 1850000),
+                    yt_total_views = MIN(yt_total_views, 95000000),
+                    yt_adsense_total = MIN(yt_adsense_total, 250000.0),
+                    twitch_followers = MIN(twitch_followers, 450000),
+                    twitch_subs = MIN(twitch_subs, 6500),
+                    twitch_avg_viewers = MIN(twitch_avg_viewers, 8000),
+                    discord_members = MIN(discord_members, 120000)
+                WHERE career_id = ?
+                """,
+                (ocid,),
+            )
+            conn.execute(
+                """
+                UPDATE careers
+                SET fanbase = MIN(fanbase, 1500000),
+                    cash = CASE WHEN cash > 25000000 THEN 2500000.0 ELSE cash END
+                WHERE id = ?
+                """,
+                (ocid,),
+            )
+
+        from app.data.ranked_beasts_roster import RANKED_BEASTS_PROFILES
+        import json as _json
+
+        all_cids = [r["id"] for r in conn.execute("SELECT id FROM careers").fetchall()]
+        for cid in all_cids:
+            existing_rb = {
+                int(r["brawlhalla_id"]): r
+                for r in conn.execute(
+                    f"""
+                    SELECT id, brawlhalla_id, name, main_legend, overall, potential
+                    FROM players
+                    WHERE career_id = ? AND is_user = 0 AND brawlhalla_id IN ({','.join(str(p['brawlhalla_id']) for p in RANKED_BEASTS_PROFILES)})
+                    """,
+                    (cid,),
+                ).fetchall()
+            }
+            for rp in RANKED_BEASTS_PROFILES:
+                bid = int(rp["brawlhalla_id"])
+                linfo = get_legend_info(rp["main_legend"])
+                top5_json = _json.dumps(rp["top_legends"], ensure_ascii=False, separators=(",", ":"))
+                if bid in existing_rb:
+                    if rp.get("priority"):
+                        ex_row = existing_rb[bid]
+                        needs_identity_sync = (
+                            str(ex_row["name"]) != str(rp["name"])
+                            or str(ex_row["main_legend"]) != str(rp["main_legend"])
+                        )
+                        if needs_identity_sync:
+                            conn.execute(
+                                """
+                                UPDATE players
+                                SET name = ?,
+                                    main_legend = ?,
+                                    secondary_legend = ?,
+                                    weapon1 = ?,
+                                    weapon2 = ?,
+                                    overall = MAX(overall, ?),
+                                    potential = MAX(potential, ?),
+                                    account_level = MAX(account_level, ?),
+                                    main_legend_level = ?,
+                                    secondary_legend_level = ?,
+                                    main_legend_xp = ?,
+                                    top_legends_json = ?,
+                                    stats_enriched = 1
+                                WHERE id = ?
+                                """,
+                                (
+                                    rp["name"],
+                                    rp["main_legend"],
+                                    rp["secondary_legend"],
+                                    linfo.weapon1,
+                                    linfo.weapon2,
+                                    int(rp["overall"]),
+                                    int(rp["potential"]),
+                                    int(rp["account_level"]),
+                                    int(rp["main_legend_level"]),
+                                    int(rp["secondary_legend_level"]),
+                                    int(rp["main_legend_xp"]),
+                                    top5_json,
+                                    ex_row["id"],
+                                ),
+                            )
+                        else:
+                            conn.execute(
+                                """
+                                UPDATE players
+                                SET overall = MAX(overall, ?),
+                                    potential = MAX(potential, ?),
+                                    account_level = MAX(account_level, ?)
+                                WHERE id = ?
+                                """,
+                                (
+                                    int(rp["overall"]),
+                                    int(rp["potential"]),
+                                    int(rp["account_level"]),
+                                    ex_row["id"],
+                                ),
+                            )
+                else:
+                    ovr_v = int(rp["overall"])
+                    rat_v = int(rp["rating"])
+                    pk_v = int(rp["peak_rating"])
+                    conn.execute(
+                        """
+                        INSERT INTO players (
+                            career_id, organization_id, brawlhalla_id, name, is_user, is_retired_legend,
+                            region, main_legend, secondary_legend, weapon1, weapon2,
+                            archetype, overall, potential, elo_1v1, peak_elo_1v1, elo_2v2, peak_elo_2v2,
+                            elo_2v2_individual, peak_elo_2v2_individual, elo_3v3, peak_elo_3v3,
+                            api_tier, stats_enriched,
+                            neutral, punish, edgeguard, mental, teamplay, form,
+                            wins_1v1, losses_1v1,
+                            account_level, main_legend_level, secondary_legend_level, main_legend_xp, top_legends_json
+                        ) VALUES (?, NULL, ?, ?, 0, 0, ?, ?, ?, ?, ?, 'All-Rounder',
+                                  ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1,
+                                  ?, ?, ?, ?, ?, 78, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            cid, bid, rp["name"], rp["region"],
+                            rp["main_legend"], rp["secondary_legend"], linfo.weapon1, linfo.weapon2,
+                            ovr_v, int(rp["potential"]), rat_v, pk_v, rat_v, pk_v,
+                            rat_v, pk_v, min(2150, rat_v), min(2150, pk_v), rp["tier"],
+                            ovr_v, ovr_v, ovr_v, ovr_v, ovr_v,
+                            int(rp["wins"]), int(rp["losses"]),
+                            int(rp["account_level"]), int(rp["main_legend_level"]),
+                            int(rp["secondary_legend_level"]), int(rp["main_legend_xp"]), top5_json,
+                        ),
+                    )
+
+        # 17) Deduplicate Michael Kaiser (26868453) & LGN | CaueNinja2807 (120922465) — verified same person!
+        from app.data.pro_enrichment import _repoint_and_delete_player
+        for cid in career_ids:
+            pair = conn.execute(
+                """
+                SELECT p.*, COALESCE(o.is_user_owned, 0) AS in_user_org
+                FROM players p
+                LEFT JOIN organizations o ON o.id = p.organization_id
+                WHERE p.career_id = ? AND p.is_user = 0 AND p.brawlhalla_id IN (26868453, 120922465)
+                """,
+                (cid,),
+            ).fetchall()
+            if len(pair) >= 2:
+                pair_sorted = sorted(
+                    pair,
+                    key=lambda r: (
+                        int(r["in_user_org"] or 0),
+                        1 if int(r["brawlhalla_id"]) == 120922465 else 0,
+                        int(r["overall"] or 0),
+                        int(r["elo_1v1"] or 0),
+                    ),
+                    reverse=True,
+                )
+                keep = pair_sorted[0]
+                for drop in pair_sorted[1:]:
+                    # Merge best stats, Tezca Lv.100 & earnings onto keeper before repointing & deleting alt
+                    best_top = (
+                        drop["top_legends_json"]
+                        if int(drop["main_legend_level"] or 0) > int(keep["main_legend_level"] or 0) and drop["top_legends_json"]
+                        else keep["top_legends_json"]
+                    )
+                    keep_name = keep["name"] if int(keep["in_user_org"] or 0) else "LGN | CaueNinja2807"
+                    conn.execute(
+                        """
+                        UPDATE players
+                        SET brawlhalla_id = 120922465,
+                            name = ?,
+                            overall = MAX(overall, ?),
+                            potential = MAX(potential, ?),
+                            elo_1v1 = MAX(elo_1v1, ?),
+                            peak_elo_1v1 = MAX(peak_elo_1v1, ?),
+                            elo_2v2 = MAX(elo_2v2, ?),
+                            peak_elo_2v2 = MAX(peak_elo_2v2, ?),
+                            account_level = MAX(account_level, ?),
+                            main_legend = 'Tezca',
+                            main_legend_level = MAX(main_legend_level, ?),
+                            main_legend_xp = MAX(COALESCE(main_legend_xp, 0), ?),
+                            earnings = MAX(earnings, ?),
+                            titles_1v1 = MAX(titles_1v1, ?),
+                            titles_2v2 = MAX(titles_2v2, ?),
+                            top_legends_json = COALESCE(?, top_legends_json)
+                        WHERE id = ?
+                        """,
+                        (
+                            keep_name,
+                            int(drop["overall"] or 0),
+                            int(drop["potential"] or 0),
+                            int(drop["elo_1v1"] or 0),
+                            int(drop["peak_elo_1v1"] or 0),
+                            int(drop["elo_2v2"] or 0),
+                            int(drop["peak_elo_2v2"] or 0),
+                            int(drop["account_level"] or 1),
+                            int(drop["main_legend_level"] or 1),
+                            int(drop["main_legend_xp"] or 0),
+                            float(drop["earnings"] or 0.0),
+                            int(drop["titles_1v1"] or 0),
+                            int(drop["titles_2v2"] or 0),
+                            best_top,
+                            keep["id"],
+                        ),
+                    )
+                    _repoint_and_delete_player(conn, int(drop["id"]), int(keep["id"]))
+                # Refresh any affected duo names
+                conn.execute(
+                    """
+                    UPDATE duos
+                    SET team_name = (
+                        SELECT p1.name || ' & ' || p2.name
+                        FROM players p1 JOIN players p2 ON p2.id = duos.player2_id
+                        WHERE p1.id = duos.player1_id
+                    )
+                    WHERE career_id = ? AND (player1_id = ? OR player2_id = ?)
+                    """,
+                    (cid, keep["id"], keep["id"]),
+                )
+            elif len(pair) == 1 and int(pair[0]["brawlhalla_id"]) == 26868453:
+                only = pair[0]
+                if not int(only["in_user_org"] or 0):
+                    conn.execute(
+                        "UPDATE players SET brawlhalla_id = 120922465, name = 'LGN | CaueNinja2807' WHERE id = ?",
+                        (only["id"],),
+                    )
+
 
 def init_db(db_path: Optional[Path] = None) -> None:
     target = Path(db_path) if db_path is not None else DB_PATH
@@ -483,6 +928,18 @@ def init_db(db_path: Optional[Path] = None) -> None:
             has_player_skins = chk.execute(
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='player_skins'"
             ).fetchone()
+            has_season_awards = chk.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='season_awards'"
+            ).fetchone()
+            has_rivalries = chk.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='rivalries'"
+            ).fetchone()
+            has_hof = chk.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='career_hall_of_fame'"
+            ).fetchone()
+            has_creator = chk.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='creator_profiles'"
+            ).fetchone()
             chk.close()
             if (
                 "elo_2v2_individual" not in p_cols
@@ -490,8 +947,14 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 or "equipped_skin_id" not in p_cols
                 or "elo_3v3" not in p_cols
                 or "main_legend_xp" not in p_cols
+                or "top_legends_json" not in p_cols
+                or "lan_factor" not in p_cols
                 or not has_char_rel
                 or not has_player_skins
+                or not has_season_awards
+                or not has_rivalries
+                or not has_hof
+                or not has_creator
             ):
                 from app.updater import backup_save_database
                 from app.version import APP_VERSION

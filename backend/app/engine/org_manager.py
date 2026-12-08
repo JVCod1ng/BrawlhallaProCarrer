@@ -20,39 +20,88 @@ ALL_REGIONS = ["BRZ", "US-E", "US-W", "EU", "MENA", "SAF", "SEA", "AUS", "JPN"]
 ORG_FOUNDATION_COST = 75000.0
 DEFAULT_TAX_RATE_PCT = 12
 
-# 4 Upgradeable Structure Pillars (Levels 1..5): Balanced for sustainable growth from 2 up to 12 pros!
+# 6 Upgradeable Structure Pillars: 4 Core Pillars (Levels 1..8, up to 24 pros!) + 2 Late-Game Pillars (Levels 1..5)!
 STRUCTURE_PILLARS: dict[str, dict] = {
     "facility": {
         "col": "facility_level",
-        "label": "Sede & Gaming House",
-        "desc": "Expande o limite do elenco (até 12 pros), recupera energia e melhora sinergia dos duos da ORG.",
-        "roster_caps": {1: 2, 2: 4, 3: 6, 4: 8, 5: 12},
-        "upgrade_costs": {2: 20000.0, 3: 45000.0, 4: 85000.0, 5: 150000.0},
-        "weekly_upkeep": {1: 450.0, 2: 950.0, 3: 1700.0, 4: 2600.0, 5: 3800.0},
+        "max_level": 8,
+        "label": "Sede & Campus Global",
+        "desc": "Expande o limite do elenco (até 24 pros!), recupera energia e melhora sinergia dos duos da ORG.",
+        "roster_caps": {1: 2, 2: 4, 3: 6, 4: 8, 5: 12, 6: 16, 7: 20, 8: 24},
+        "upgrade_costs": {
+            2: 20000.0, 3: 45000.0, 4: 85000.0, 5: 150000.0,
+            6: 260000.0, 7: 420000.0, 8: 680000.0,
+        },
+        "weekly_upkeep": {
+            1: 450.0, 2: 950.0, 3: 1700.0, 4: 2600.0, 5: 3800.0,
+            6: 5400.0, 7: 7200.0, 8: 9500.0,
+        },
     },
     "coaching": {
         "col": "coaching_level",
+        "max_level": 8,
         "label": "Staff Técnico & Analytics",
-        "desc": "Acelera a evolução semanal de OVR do elenco inteiro e aumenta seu bônus de treino (+8% por nível).",
-        "training_bonus": {1: 8, 2: 16, 3: 24, 4: 32, 5: 40},
-        "upgrade_costs": {2: 18000.0, 3: 40000.0, 4: 75000.0, 5: 135000.0},
-        "weekly_upkeep": {1: 380.0, 2: 800.0, 3: 1450.0, 4: 2250.0, 5: 3300.0},
+        "desc": "Acelera a evolução semanal de OVR do elenco inteiro e aumenta seu bônus de treino (até +64%).",
+        "training_bonus": {1: 8, 2: 16, 3: 24, 4: 32, 5: 40, 6: 48, 7: 56, 8: 64},
+        "upgrade_costs": {
+            2: 18000.0, 3: 40000.0, 4: 75000.0, 5: 135000.0,
+            6: 225000.0, 7: 360000.0, 8: 560000.0,
+        },
+        "weekly_upkeep": {
+            1: 380.0, 2: 800.0, 3: 1450.0, 4: 2250.0, 5: 3300.0,
+            6: 4600.0, 7: 6200.0, 8: 8200.0,
+        },
     },
     "marketing": {
         "col": "marketing_level",
+        "max_level": 8,
         "label": "Marketing & Patrocinadores da ORG",
-        "desc": "Gera receita semanal recorrente de patrocinadores corporativos + merchandising por cada jogador do elenco!",
-        "sponsor_base": {1: 2800.0, 2: 5800.0, 3: 9800.0, 4: 14500.0, 5: 20500.0},
-        "upgrade_costs": {2: 18000.0, 3: 42000.0, 4: 80000.0, 5: 145000.0},
-        "weekly_upkeep": {1: 350.0, 2: 750.0, 3: 1300.0, 4: 2000.0, 5: 2900.0},
+        "desc": "Gera receita semanal recorrente de patrocinadores corporativos + merchandising escalável para grandes elencos!",
+        "sponsor_base": {
+            1: 2800.0, 2: 5800.0, 3: 9800.0, 4: 14500.0, 5: 20500.0,
+            6: 28000.0, 7: 36500.0, 8: 47000.0,
+        },
+        "upgrade_costs": {
+            2: 18000.0, 3: 42000.0, 4: 80000.0, 5: 145000.0,
+            6: 240000.0, 7: 390000.0, 8: 620000.0,
+        },
+        "weekly_upkeep": {
+            1: 350.0, 2: 750.0, 3: 1300.0, 4: 2000.0, 5: 2900.0,
+            6: 4100.0, 7: 5600.0, 8: 7400.0,
+        },
     },
     "scouting": {
         "col": "scouting_level",
+        "max_level": 8,
         "label": "Scouting & Logística Internacional",
-        "desc": "Reduz custos de viagens/bootcamps (até 40%) e aumenta interesse de estrelas ao negociar contratos.",
-        "travel_discount_pct": {1: 0, 2: 10, 3: 20, 4: 30, 5: 40},
-        "upgrade_costs": {2: 15000.0, 3: 35000.0, 4: 68000.0, 5: 120000.0},
-        "weekly_upkeep": {1: 300.0, 2: 650.0, 3: 1150.0, 4: 1800.0, 5: 2600.0},
+        "desc": "Reduz custos de viagens/bootcamps (até 60%) e aumenta interesse de superestrelas globais ao negociar.",
+        "travel_discount_pct": {1: 0, 2: 10, 3: 20, 4: 30, 5: 40, 6: 48, 7: 54, 8: 60},
+        "upgrade_costs": {
+            2: 15000.0, 3: 35000.0, 4: 68000.0, 5: 120000.0,
+            6: 200000.0, 7: 320000.0, 8: 500000.0,
+        },
+        "weekly_upkeep": {
+            1: 300.0, 2: 650.0, 3: 1150.0, 4: 1800.0, 5: 2600.0,
+            6: 3600.0, 7: 4900.0, 8: 6400.0,
+        },
+    },
+    "academy": {
+        "col": "academy_level",
+        "max_level": 5,
+        "label": "Academia de Base & Youth Hub",
+        "desc": "Acelera a evolução de talentos jovens (<= 20 anos) do elenco e atrai mais pedidos de pros 85+ querendo entrar na sua ORG!",
+        "youth_bonus_pct": {1: 0, 2: 20, 3: 40, 4: 65, 5: 90},
+        "upgrade_costs": {2: 32000.0, 3: 75000.0, 4: 150000.0, 5: 280000.0},
+        "weekly_upkeep": {1: 200.0, 2: 600.0, 3: 1200.0, 4: 2100.0, 5: 3400.0},
+    },
+    "media": {
+        "col": "media_level",
+        "max_level": 5,
+        "label": "Estúdio de Mídia & Creator House",
+        "desc": "Multiplica o Merch da ORG (+12%/nv) E dá bônus massivo de views, AdSense e Donates no seu canal de Criação de Conteúdo!",
+        "creator_mult": {1: 1.0, 2: 1.18, 3: 1.38, 4: 1.62, 5: 1.90},
+        "upgrade_costs": {2: 35000.0, 3: 82000.0, 4: 165000.0, 5: 310000.0},
+        "weekly_upkeep": {1: 220.0, 2: 650.0, 3: 1300.0, 4: 2250.0, 5: 3600.0},
     },
 }
 
@@ -74,12 +123,12 @@ def compute_bootcamp_cost(
     base_per_week = 950.0 if is_org_player else 1200.0
     flight_fee = 850.0 if REGION_GROUP.get(origin_region) == REGION_GROUP.get(target_region) else 1600.0
     raw = flight_fee + (base_per_week * weeks)
-    disc_pct = STRUCTURE_PILLARS["scouting"]["travel_discount_pct"].get(max(1, min(5, scouting_level)), 0)
+    disc_pct = STRUCTURE_PILLARS["scouting"]["travel_discount_pct"].get(max(1, min(8, scouting_level)), 0)
     return round(raw * (1.0 - disc_pct / 100.0), 0)
 
 
 def estimate_player_contract_terms(overall: int, potential: int) -> dict:
-    """Computes balanced weekly salary & signing bonus scalable from 2 to 12 ORG roster players!"""
+    """Computes balanced weekly salary & signing bonus scalable from 2 to 24 ORG roster players!"""
     if overall >= 95:
         weekly = 2200.0
     elif overall >= 92:
@@ -110,14 +159,17 @@ def get_user_org_row(conn: sqlite3.Connection, career_id: int) -> Optional[sqlit
 def compute_org_weekly_finances(conn: sqlite3.Connection, career: sqlite3.Row, org: sqlite3.Row) -> dict:
     """
     Calculates projected/actual weekly ORG recurring cashflow:
-      - Corporate Sponsors (scales with Marketing Lv 1..5, Prestige, Fanbase & Upgrades)
-      - Merchandising & Mídia do Elenco (scales per signed pro's star power + founder fanbase + Marketing Lv!)
+      - Corporate Sponsors (scales with Marketing Lv 1..8, Prestige, Fanbase & Upgrades)
+      - Merchandising & Mídia do Elenco (scales per signed pro + founder fanbase + Marketing Lv + Creator House Lv!)
       - vs. Balanced Payroll + Structure Upkeep + 12% Corporate Taxes over gross revenue!
     """
-    fac = max(1, min(5, int(org["facility_level"] or 1)))
-    coa = max(1, min(5, int(org["coaching_level"] or 1)))
-    mkt = max(1, min(5, int(org["marketing_level"] or 1)))
-    sct = max(1, min(5, int(org["scouting_level"] or 1)))
+    org_keys = org.keys() if hasattr(org, "keys") else []
+    fac = max(1, min(8, int(org["facility_level"] or 1)))
+    coa = max(1, min(8, int(org["coaching_level"] or 1)))
+    mkt = max(1, min(8, int(org["marketing_level"] or 1)))
+    sct = max(1, min(8, int(org["scouting_level"] or 1)))
+    aca = max(1, min(5, int(org["academy_level"] or 1))) if "academy_level" in org_keys else 1
+    med = max(1, min(5, int(org["media_level"] or 1))) if "media_level" in org_keys else 1
     tax_pct = int(org["tax_rate_pct"] or DEFAULT_TAX_RATE_PCT)
 
     upkeep = (
@@ -125,6 +177,8 @@ def compute_org_weekly_finances(conn: sqlite3.Connection, career: sqlite3.Row, o
         + STRUCTURE_PILLARS["coaching"]["weekly_upkeep"][coa]
         + STRUCTURE_PILLARS["marketing"]["weekly_upkeep"][mkt]
         + STRUCTURE_PILLARS["scouting"]["weekly_upkeep"][sct]
+        + STRUCTURE_PILLARS["academy"]["weekly_upkeep"][aca]
+        + STRUCTURE_PILLARS["media"]["weekly_upkeep"][med]
     )
 
     npc_contracts = conn.execute(
@@ -144,21 +198,22 @@ def compute_org_weekly_finances(conn: sqlite3.Connection, career: sqlite3.Row, o
         (career["id"],),
     ).fetchone()
     legacy_mult = 1.25 if has_legacy else 1.0
+    media_merch_mult = 1.0 + (med - 1) * 0.12
 
     # 1. Corporate Sponsors Revenue
     base_sp = STRUCTURE_PILLARS["marketing"]["sponsor_base"][mkt]
     prestige_mult = 0.85 + (int(org["prestige"]) / 100.0) * 0.65
-    fan_mult = 1.0 + min(1.0, (int(career["fanbase"]) / 22000.0))
+    fan_mult = 1.0 + min(1.25, (int(career["fanbase"]) / 22000.0))
     sponsor_rev = round(base_sp * prestige_mult * fan_mult * legacy_mult, 2)
 
     # 2. Merchandising, Jerseys & Content/Media Revenue from Founder + EVERY Signed Pro!
-    mkt_merch_mult = 0.85 + mkt * 0.27
-    founder_merch = (480.0 + min(2600.0, int(career["fanbase"]) * 0.06)) * mkt_merch_mult
+    mkt_merch_mult = 0.85 + mkt * 0.25
+    founder_merch = (480.0 + min(3200.0, int(career["fanbase"]) * 0.06)) * mkt_merch_mult
     roster_merch = sum(
         (340.0 + max(0, int(r["overall"]) - 68) * 34.0) * mkt_merch_mult
         for r in npc_contracts
     )
-    merch_rev = round((founder_merch + roster_merch) * legacy_mult, 2)
+    merch_rev = round((founder_merch + roster_merch) * legacy_mult * media_merch_mult, 2)
 
     gross_rev = round(sponsor_rev + merch_rev, 2)
     # 3. Corporate Taxes (12% over gross operating revenue — predictable and scales fairly!)
@@ -279,6 +334,28 @@ def create_user_org(
         ),
     )
 
+    try:
+        from app.engine.longevity import record_hall_of_fame_milestone
+        ev_date = career["current_date"] or f"{2025 + int(career['season'] or 1)}-01-05"
+        ev_year = int(str(ev_date)[:4]) if str(ev_date)[:4].isdigit() else (2025 + int(career["season"] or 1))
+        user_row = conn.execute("SELECT name FROM players WHERE id = ?", (user_id,)).fetchone()
+        record_hall_of_fame_milestone(
+            conn,
+            career_id,
+            year=ev_year,
+            event_date=ev_date,
+            category="user_milestone",
+            title=f"Fundação da {clean_name} [{clean_tag}]",
+            subtitle=f"{user_row['name'] if user_row else 'Jogador'} fundou sua própria organização oficial no servidor {hq_region}.",
+            player_id=user_id,
+            player_name=user_row["name"] if user_row else None,
+            region=hq_region,
+            dedup_key=f"org_founded_{org_id}",
+            now=now,
+        )
+    except Exception:
+        pass
+
     return {"organization_id": org_id, "name": clean_name, "tag": clean_tag}
 
 
@@ -305,9 +382,10 @@ def upgrade_org_structure(conn: sqlite3.Connection, career_id: int, pillar: str)
 
     cfg = STRUCTURE_PILLARS[pillar]
     col = cfg["col"]
-    curr_lvl = int(org[col] or 1)
-    if curr_lvl >= 5:
-        raise ValueError(f"{cfg['label']} já está no nível máximo (Nv. 5)!")
+    max_lvl = int(cfg.get("max_level", 5))
+    curr_lvl = int(org[col] or 1) if col in org.keys() else 1
+    if curr_lvl >= max_lvl:
+        raise ValueError(f"{cfg['label']} já está no nível máximo (Nv. {max_lvl})!")
 
     next_lvl = curr_lvl + 1
     cost = cfg["upgrade_costs"][next_lvl]
@@ -317,11 +395,10 @@ def upgrade_org_structure(conn: sqlite3.Connection, career_id: int, pillar: str)
     now = datetime.now().isoformat(timespec="seconds")
     conn.execute("UPDATE careers SET cash = ROUND(cash - ?, 2), updated_at = ? WHERE id = ?", (cost, now, career_id))
 
-    new_prestige = min(99, int(org["prestige"]) + (7 if pillar == "marketing" else 5))
+    new_prestige = min(99, int(org["prestige"]) + (6 if pillar in ("marketing", "media") else 4))
     new_tier = 1 if new_prestige >= 85 else 2
-    new_train_bonus = STRUCTURE_PILLARS["coaching"]["training_bonus"][
-        next_lvl if pillar == "coaching" else int(org["coaching_level"] or 1)
-    ]
+    coach_lvl = min(8, next_lvl if pillar == "coaching" else int(org["coaching_level"] or 1))
+    new_train_bonus = STRUCTURE_PILLARS["coaching"]["training_bonus"][coach_lvl]
 
     conn.execute(
         f"UPDATE organizations SET {col} = ?, prestige = ?, tier = ?, training_bonus_pct = ? WHERE id = ?",
@@ -1589,14 +1666,16 @@ def get_user_org_dashboard(
 
     pillars_out = []
     for key, cfg in STRUCTURE_PILLARS.items():
-        lvl = int(org[cfg["col"]] or 1)
+        col = cfg["col"]
+        lvl = int(org[col] or 1) if col in org.keys() else 1
+        max_lvl = int(cfg.get("max_level", 5))
         pillars_out.append(
             {
                 "key": key,
                 "label": cfg["label"],
                 "desc": cfg["desc"],
                 "level": lvl,
-                "max_level": 5,
+                "max_level": max_lvl,
                 "current_upkeep": cfg["weekly_upkeep"][lvl],
                 "next_cost": cfg["upgrade_costs"].get(lvl + 1),
                 "next_upkeep": cfg["weekly_upkeep"].get(lvl + 1),
@@ -2199,4 +2278,228 @@ def rename_org_member(
         "old_name": old_name,
         "new_name": clean,
         "tagged_name": format_tagged_name(clean, org["name"], org["tag"]),
+    }
+
+
+def run_living_org_economy(
+    conn: sqlite3.Connection,
+    career_id: int,
+    season: int,
+    week: int,
+    iso_date: str,
+    active_region: str = "BRZ",
+    rng: Optional[random.Random] = None,
+    now: Optional[str] = None,
+    force_event: Optional[str] = None,  # "super_org" | "crisis" | None
+) -> Optional[dict]:
+    """
+    Living NPC Organization Economy (fires ~every 8-10 weeks):
+      - `super_org`: An NPC ORG receives massive investor funding -> becomes a Tier-1 Super-ORG,
+        signs 1-2 Free Agent stars, and may send an aggressive cash Buyout offer trying to poach
+        a star from the user's own ORG!
+      - `crisis`: A struggling NPC ORG enters financial crisis / shuts down its Brawlhalla division,
+        releasing its entire roster straight into Free Agency!
+    """
+    rng = rng or random.Random()
+    ts = now or datetime.now().isoformat(timespec="seconds")
+    c_row = conn.execute("SELECT last_org_economy_date FROM careers WHERE id = ?", (career_id,)).fetchone()
+    if not force_event and c_row and c_row["last_org_economy_date"]:
+        try:
+            d_last = parse_iso_date(c_row["last_org_economy_date"])
+            d_now = parse_iso_date(iso_date)
+            if (d_now - d_last).days < 56:
+                return None
+        except Exception:
+            pass
+    if not force_event and rng.random() > 0.35:
+        return None
+
+    event_kind = force_event or rng.choice(["super_org", "crisis"])
+    yr = int(str(iso_date)[:4]) if str(iso_date)[:4].isdigit() else (2025 + max(1, int(season or 1)))
+
+    if event_kind == "super_org":
+        cand_org = conn.execute(
+            """
+            SELECT * FROM organizations
+            WHERE career_id = ? AND is_user_owned = 0 AND is_originals = 0
+              AND COALESCE(is_defunct, 0) = 0 AND COALESCE(is_super_org, 0) = 0
+            ORDER BY CASE WHEN tier >= 2 THEN 0 ELSE 1 END, RANDOM()
+            LIMIT 1
+            """,
+            (career_id,),
+        ).fetchone()
+        if not cand_org:
+            return None
+
+        conn.execute(
+            """
+            UPDATE organizations
+            SET tier = 1, prestige = MAX(prestige, 93), weekly_salary_base = MAX(weekly_salary_base, 2400.0),
+                training_bonus_pct = MAX(training_bonus_pct, 28), is_super_org = 1
+            WHERE id = ?
+            """,
+            (cand_org["id"],),
+        )
+        # Sign 1-2 top Free Agents to create a galactic superteam!
+        fas = conn.execute(
+            """
+            SELECT id, name, overall FROM players
+            WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND organization_id IS NULL
+              AND overall >= 83
+            ORDER BY overall DESC, RANDOM()
+            LIMIT 2
+            """,
+            (career_id,),
+        ).fetchall()
+        signed_names = []
+        for fa in fas:
+            conn.execute("UPDATE players SET organization_id = ? WHERE id = ?", (cand_org["id"], fa["id"]))
+            signed_names.append(f"{fa['name']} ({fa['overall']} OVR)")
+
+        conn.execute("UPDATE careers SET last_org_economy_date = ? WHERE id = ?", (iso_date, career_id))
+        signed_txt = (", ".join(signed_names)) if signed_names else "reforços internacionais"
+        conn.execute(
+            """
+            INSERT INTO news_feed (career_id, season, week, event_date, headline, summary, tag, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'ORG', ?)
+            """,
+            (
+                career_id, season, week, iso_date,
+                f"🚀 NOVA SUPER-ORG! {cand_org['name']} recebe aporte milionário e monta supertime!",
+                f"Promovida ao Tier 1 com investidores globais, a {cand_org['name']} já anunciou {signed_txt} e promete agitar o mercado!",
+                ts,
+            ),
+        )
+        try:
+            from app.engine.longevity import record_hall_of_fame_milestone
+            record_hall_of_fame_milestone(
+                conn, career_id, year=yr, event_date=iso_date, category="roster_shuffle",
+                title=f"Super-ORG: {cand_org['name']} recebe aporte milionário!",
+                subtitle=f"Subiu ao Tier 1 e contratou {signed_txt}, elevando o nível do mercado de transferências.",
+                region=cand_org["region"], dedup_key=f"superorg_{cand_org['id']}_{yr}", now=ts,
+            )
+        except Exception:
+            pass
+
+        # Attempt to poach a star from the user's own ORG via a high-value cash Buyout offer!
+        poach_sent = False
+        user_org = get_user_org_row(conn, career_id)
+        if user_org:
+            has_pending_poach = conn.execute(
+                "SELECT 1 FROM inbox_messages WHERE career_id = ? AND category = 'super_org_buyout' AND status IN ('unread', 'read') LIMIT 1",
+                (career_id,),
+            ).fetchone()
+            if not has_pending_poach:
+                target_star = conn.execute(
+                    """
+                    SELECT id, name, overall, potential, region FROM players
+                    WHERE career_id = ? AND organization_id = ? AND is_user = 0
+                      AND COALESCE(brawlhalla_id, 0) != 999000777
+                      AND overall >= 84
+                    ORDER BY overall DESC, RANDOM()
+                    LIMIT 1
+                    """,
+                    (career_id, user_org["id"]),
+                ).fetchone()
+                if target_star:
+                    buyout_usd = round(18000.0 + max(0, int(target_star["overall"]) - 82) * 5500.0, 0)
+                    payload = {
+                        "player_id": int(target_star["id"]),
+                        "player_name": target_star["name"],
+                        "overall": int(target_star["overall"]),
+                        "buyer_org_id": int(cand_org["id"]),
+                        "buyer_org_name": cand_org["name"],
+                        "buyout_usd": buyout_usd,
+                    }
+                    conn.execute(
+                        """
+                        INSERT INTO inbox_messages (career_id, season, week, event_date, category, title, body, payload_json, status, created_at)
+                        VALUES (?, ?, ?, ?, 'super_org_buyout', ?, ?, ?, 'unread', ?)
+                        """,
+                        (
+                            career_id, season, week, iso_date,
+                            f"💰 Super-ORG {cand_org['name']} quer comprar {target_star['name']} ({target_star['overall']} OVR)!",
+                            (
+                                f"A recém-turbinada Super-ORG {cand_org['name']} enviou uma proposta oficial de compra definitiva "
+                                f"de USD {buyout_usd:,.0f} à vista para tirar {target_star['name']} da {user_org['name']}! "
+                                f"Você pode Aceitar e embolsar a multa milionária OU Recusar para segurar seu craque (+3 Prestígio)."
+                            ),
+                            json.dumps(payload, ensure_ascii=False), ts,
+                        ),
+                    )
+                    poach_sent = True
+
+        return {
+            "event": "super_org",
+            "org_name": cand_org["name"],
+            "signed": signed_names,
+            "poach_offer_sent": poach_sent,
+        }
+
+    # `crisis`: Financial Crisis / Division Shutdown of an NPC ORG!
+    crisis_org = conn.execute(
+        """
+        SELECT o.*, COUNT(p.id) AS roster_cnt
+        FROM organizations o
+        JOIN players p ON p.organization_id = o.id AND p.is_user = 0 AND p.is_retired_legend = 0
+        WHERE o.career_id = ? AND o.is_user_owned = 0 AND o.is_originals = 0 AND COALESCE(o.is_defunct, 0) = 0
+        GROUP BY o.id
+        HAVING roster_cnt >= 2
+        ORDER BY o.tier DESC, RANDOM()
+        LIMIT 1
+        """,
+        (career_id,),
+    ).fetchone()
+    if not crisis_org:
+        return None
+
+    released = conn.execute(
+        "SELECT id, name, overall, region FROM players WHERE career_id = ? AND organization_id = ? AND is_user = 0",
+        (career_id, crisis_org["id"]),
+    ).fetchall()
+    conn.execute(
+        "UPDATE players SET organization_id = NULL WHERE career_id = ? AND organization_id = ? AND is_user = 0",
+        (career_id, crisis_org["id"]),
+    )
+    conn.execute(
+        "UPDATE contracts SET status = 'terminated' WHERE career_id = ? AND organization_id = ? AND status = 'active'",
+        (career_id, crisis_org["id"]),
+    )
+    conn.execute(
+        "UPDATE organizations SET is_defunct = 1, tier = 3, prestige = 25, is_super_org = 0 WHERE id = ?",
+        (crisis_org["id"],),
+    )
+    conn.execute("UPDATE careers SET last_org_economy_date = ? WHERE id = ?", (iso_date, career_id))
+
+    rel_names = [f"{r['name']} ({r['overall']} OVR)" for r in sorted(released, key=lambda x: x["overall"], reverse=True)]
+    rel_txt = ", ".join(rel_names[:5])
+    conn.execute(
+        """
+        INSERT INTO news_feed (career_id, season, week, event_date, headline, summary, tag, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'CRISE', ?)
+        """,
+        (
+            career_id, season, week, iso_date,
+            f"📉 CRISE NO CENÁRIO: {crisis_org['name']} encerra divisão de Brawlhalla e libera todo o elenco!",
+            f"{len(released)} pro players viraram Free Agents imediatos sem multa: {rel_txt}.",
+            ts,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO inbox_messages (career_id, season, week, event_date, category, title, body, payload_json, status, created_at)
+        VALUES (?, ?, ?, ?, 'news', ?, ?, '{}', 'unread', ?)
+        """,
+        (
+            career_id, season, week, iso_date,
+            f"📉 Crise na {crisis_org['name']} — {len(released)} Pros livres no mercado!",
+            f"A {crisis_org['name']} fechou as portas no Brawlhalla por crise financeira e liberou todo o seu elenco como Free Agents (sem multa de transferência): {rel_txt}. Aproveite a aba ORG!",
+            ts,
+        ),
+    )
+    return {
+        "event": "crisis",
+        "org_name": crisis_org["name"],
+        "released_count": len(released),
+        "released": rel_names,
     }

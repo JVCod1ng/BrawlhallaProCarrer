@@ -5,6 +5,7 @@ with 2026 PR Overalls, IRIS + curated orgs, and MD10 on user's 2v2 duo!
 """
 
 from datetime import datetime
+import json
 import random
 import sqlite3
 from typing import Optional
@@ -12,12 +13,18 @@ from typing import Optional
 from app.config import DEFAULT_REPLAYS_DIR
 from app.data.api_sync import load_master_cache
 from app.data.legends import LEGENDS, get_legend_info, normalize_legend
+from app.data.top_legends import (
+    build_fallback_top5,
+    normalize_top_legends_pool,
+    xp_for_legend_level,
+)
 from app.data.pr_2026 import (
     KITSUNE_BH_ID,
     KITSUNE_NAME,
     KITSUNE_POTENTIAL,
     SECRET_PRODIGY_BH_ID,
     SECRET_PRODIGY_MAIN_LEGEND,
+    SECRET_PRODIGY_NAME,
     SECRET_PRODIGY_POTENTIAL,
     SECRET_PRODIGY_SECONDARY_LEGEND,
     get_historical_major_titles,
@@ -203,7 +210,11 @@ def create_new_career(
                 bh_int = None
             is_secret_prodigy = bool(bh_int == SECRET_PRODIGY_BH_ID)
             is_kitsune = bool(bh_int == KITSUNE_BH_ID)
-            clean_name = KITSUNE_NAME if is_kitsune else sanitize_player_name(p.get("name"), bh_int)
+            clean_name = (
+                SECRET_PRODIGY_NAME
+                if is_secret_prodigy
+                else (KITSUNE_NAME if is_kitsune else sanitize_player_name(p.get("name"), bh_int))
+            )
             leg = (
                 SECRET_PRODIGY_MAIN_LEGEND
                 if is_secret_prodigy
@@ -242,6 +253,18 @@ def create_new_career(
             bcx2 = int(p.get("bcx_titles_2v2") or 0)
             ms1 = int(p.get("midseason_titles_1v1") or 0)
             ms2 = int(p.get("midseason_titles_2v2") or 0)
+            seed_num = bh_int if bh_int is not None else (len(player_tuples) + 17)
+            ml_xp_seed = xp_for_legend_level(main_lv) + ((abs(seed_num * 37) % 120) if main_lv < 100 else 0)
+            raw_top5 = p.get("top_legends")
+            if isinstance(raw_top5, list) and len(raw_top5) >= 5:
+                # Fast path: master_rankings.json already holds validated Top-5 entries!
+                top_leg_json = json.dumps(raw_top5, ensure_ascii=False, separators=(",", ":"))
+            else:
+                norm_top5 = normalize_top_legends_pool(
+                    raw_top5, leg, main_lv, ml_xp_seed,
+                    secondary_legend=sec, secondary_level=sec_lv, overall=ovr, seed_val=seed_num,
+                )
+                top_leg_json = json.dumps(norm_top5, ensure_ascii=False, separators=(",", ":"))
 
             player_tuples.append(
                 (
@@ -257,7 +280,7 @@ def create_new_career(
                     rng.randint(68, 86),
                     int(p.get("wins") or 0),
                     int(p.get("losses") or 0),
-                    acc_lv, main_lv, sec_lv, bcx1, bcx2, ms1, ms2,
+                    acc_lv, main_lv, sec_lv, ml_xp_seed, top_leg_json, bcx1, bcx2, ms1, ms2,
                 )
             )
 
@@ -275,15 +298,21 @@ def create_new_career(
                     pot = pr.potential if pr else min(92, ovr + 3)
                     org_id = org_map.get(pr.org) if (pr and pr.org) else None
                     est_acc, est_mlv, est_slv = _estimate_fallback_levels(int(t["rating"]), int(t.get("wins") or 0), int(t.get("losses") or 0), is_pr=bool(pr))
+                    sec_l = rng.choice(SECONDARY_MAP[leg])
+                    ml_xp_seed = xp_for_legend_level(est_mlv) + ((abs(bh * 37) % 120) if est_mlv < 100 else 0)
+                    top_leg_json = json.dumps(
+                        build_fallback_top5(leg, est_mlv, secondary_legend=sec_l, secondary_level=est_slv, overall=ovr, seed_val=bh, main_xp=ml_xp_seed),
+                        ensure_ascii=False, separators=(",", ":"),
+                    )
                     player_tuples.append(
                         (
                             career_id, org_id, bh, uname, 0, 0,
-                            t["region"], leg, rng.choice(SECONDARY_MAP[leg]), linfo.weapon1, linfo.weapon2, None,
+                            t["region"], leg, sec_l, linfo.weapon1, linfo.weapon2, None,
                             "2v2 Setup", ovr, pot, max(1200, t["rating"] - 80), max(1200, t["peak_rating"] - 60),
                             t["rating"], t["peak_rating"], t.get("tier"), 0,
                             ovr, ovr, ovr, ovr, min(99, ovr + 3), 76,
                             int(t.get("wins") or 0), int(t.get("losses") or 0),
-                            est_acc, est_mlv, est_slv,
+                            est_acc, est_mlv, est_slv, ml_xp_seed, top_leg_json,
                             pr.bcx_1v1 if pr else 0, pr.bcx_2v2 if pr else 0,
                             pr.midseason_1v1 if pr else 0, pr.midseason_2v2 if pr else 0,
                         )
@@ -309,11 +338,18 @@ def create_new_career(
             est_acc, est_mlv, est_slv = _estimate_fallback_levels(elo1, 80, 30, is_pr=bool(pr or p.is_retired_legend))
             if pr and pr.overall >= 94:
                 est_acc, est_mlv = 100, 100
+            sec_l = rng.choice(SECONDARY_MAP[leg])
+            seed_num = (pr.brawlhalla_id if (pr and pr.brawlhalla_id) else (len(player_tuples) + 101))
+            ml_xp_seed = xp_for_legend_level(est_mlv) + ((abs(seed_num * 37) % 120) if est_mlv < 100 else 0)
+            top_leg_json = json.dumps(
+                build_fallback_top5(leg, est_mlv, secondary_legend=sec_l, secondary_level=est_slv, overall=ovr, seed_val=seed_num, main_xp=ml_xp_seed),
+                ensure_ascii=False, separators=(",", ":"),
+            )
 
             player_tuples.append(
                 (
                     career_id, org_id, pr.brawlhalla_id if pr else None, p.name, 0, int(p.is_retired_legend),
-                    p.region, leg, rng.choice(SECONDARY_MAP[leg]), w1, w2, w3,
+                    p.region, leg, sec_l, w1, w2, w3,
                     npc_arch, ovr, pot, elo1, elo1 + 15, elo2, elo2 + 15,
                     "Valhallan" if elo1 >= 2400 else ("Diamond" if elo1 >= 2000 else "Platinum 3"),
                     1,
@@ -325,7 +361,7 @@ def create_new_career(
                     rng.randint(68, 88),
                     rng.randint(25, 140),
                     rng.randint(10, 75),
-                    est_acc, est_mlv, est_slv,
+                    est_acc, est_mlv, est_slv, ml_xp_seed, top_leg_json,
                     pr.bcx_1v1 if pr else hist["bcx_1v1"],
                     pr.bcx_2v2 if pr else hist["bcx_2v2"],
                     pr.midseason_1v1 if pr else hist["midseason_1v1"],
@@ -341,9 +377,9 @@ def create_new_career(
             archetype, overall, potential, elo_1v1, peak_elo_1v1, elo_2v2, peak_elo_2v2,
             api_tier, stats_enriched,
             neutral, punish, edgeguard, mental, teamplay, form, wins_1v1, losses_1v1,
-            account_level, main_legend_level, secondary_legend_level,
+            account_level, main_legend_level, secondary_legend_level, main_legend_xp, top_legends_json,
             bcx_titles_1v1, bcx_titles_2v2, midseason_titles_1v1, midseason_titles_2v2
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         player_tuples,
     )
@@ -447,17 +483,38 @@ def create_new_career(
             ),
         )
 
-    # Backfill every player's Individual 2v2 ELO, 3v3 ELO & main_legend_xp (for global Legend Mastery Ranking!)
+    # Backfill every player's Individual 2v2 ELO, realistic 3v3 ELO (scarce >2350!), realistic age & LAN factor!
     conn.execute(
         """
         UPDATE players
         SET elo_2v2_individual = CASE WHEN elo_2v2 > 0 AND elo_2v2 != 1700 THEN elo_2v2 ELSE MAX(1150, MIN(3100, elo_1v1 - 25)) END,
             peak_elo_2v2_individual = CASE WHEN peak_elo_2v2 > 0 AND peak_elo_2v2 != 1700 THEN peak_elo_2v2 ELSE MAX(1150, MIN(3100, peak_elo_1v1 - 25)) END,
-            elo_3v3 = CASE WHEN is_user = 1 THEN 1500 ELSE MAX(1150, MIN(3050, CAST(ROUND((elo_1v1 + elo_2v2) / 2.0) AS INTEGER))) END,
-            peak_elo_3v3 = CASE WHEN is_user = 1 THEN 0 ELSE MAX(1150, MIN(3050, CAST(ROUND((peak_elo_1v1 + peak_elo_2v2) / 2.0) AS INTEGER))) END,
+            elo_3v3 = CASE
+                WHEN is_user = 1 THEN 1500
+                ELSE MAX(1150, MIN(2360, CAST(ROUND(1040 + overall * 13.4) AS INTEGER)))
+            END,
+            peak_elo_3v3 = CASE
+                WHEN is_user = 1 THEN 0
+                ELSE MAX(1150, MIN(2385, CAST(ROUND(1060 + overall * 13.5) AS INTEGER)))
+            END,
             main_legend_xp = CASE
                 WHEN is_user = 1 OR main_legend_level <= 1 THEN 0
+                WHEN main_legend_xp > 0 THEN main_legend_xp
                 ELSE CAST(ROUND(140.0 * POWER(main_legend_level - 1, 1.62)) AS INTEGER) + (ABS(id * 37) % 120)
+            END,
+            age = CASE
+                WHEN is_user = 1 THEN 17
+                WHEN is_retired_legend = 1 THEN 27 + (ABS(id * 13) % 6)
+                WHEN (bcx_titles_1v1 + bcx_titles_2v2 + midseason_titles_1v1 + midseason_titles_2v2) > 0 THEN 21 + (ABS(id * 17) % 6)
+                WHEN overall >= 88 THEN 18 + (ABS(id * 19) % 8)
+                ELSE 16 + (ABS(id * 23) % 10)
+            END,
+            lan_factor = CASE
+                WHEN is_user = 1 THEN 76
+                WHEN (bcx_titles_1v1 + bcx_titles_2v2) > 0 THEN MIN(99, 89 + (ABS(id * 11) % 9))
+                WHEN (midseason_titles_1v1 + midseason_titles_2v2) > 0 THEN MIN(96, 84 + (ABS(id * 13) % 9))
+                WHEN is_retired_legend = 1 THEN 84 + (ABS(id * 7) % 10)
+                ELSE MAX(54, MIN(92, 60 + ((overall - 60) / 2) + (ABS(id * 29) % 21) - 8))
             END
         WHERE career_id = ?
         """,
@@ -474,7 +531,8 @@ def create_new_career(
         [(career_id, u["code"], u["name"], u["category"], u["description"], u["cost"], u["effect_type"], u["effect_value"]) for u in UPGRADE_CATALOG],
     )
 
-    # 6. Seed realistic historical pro earnings, initial Power Ranking (PR), Official Titles, NPC 3v3 Trios & Secret Characters!
+    # 6. Seed realistic historical pro earnings, initial Power Ranking (PR), Official Titles, NPC 3v3 Trios, Secret Characters & Hall of Fame!
+    from app.engine.longevity import seed_initial_hall_of_fame
     from app.engine.profiles import seed_historical_official_titles
     from app.engine.relationships import ensure_zattana_in_career
     from app.engine.trios import seed_npc_trios_for_career
@@ -485,6 +543,7 @@ def create_new_career(
     seed_npc_trios_for_career(conn, career_id, rng=rng)
     recalculate_world_pr(conn, career_id)
     seed_historical_official_titles(conn, career_id)
+    seed_initial_hall_of_fame(conn, career_id)
 
     total_seeded = len(player_tuples) + 1
     conn.execute(

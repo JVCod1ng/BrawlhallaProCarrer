@@ -37,7 +37,28 @@ class SimulatedGameResult:
     p2_c_legend: Optional[str] = None
 
 
-def _player_power_1v1(p: sqlite3.Row, is_clutch_game: bool, energy: int = 85, leg_bonus: float = 0.0) -> float:
+def _phase_and_lan_modifier(p: sqlite3.Row, is_lan_stage: bool) -> float:
+    p_keys = p.keys() if hasattr(p, "keys") else []
+    phase = str(p["career_phase"] or "normal") if "career_phase" in p_keys else "normal"
+    is_u = bool(p["is_user"])
+    mod = 0.0
+    if phase == "prime":
+        mod += 1.8 if is_u else 2.0
+    elif phase == "slump":
+        mod -= 1.4 if is_u else 1.8
+    if is_lan_stage:
+        lf = int(p["lan_factor"] or 75) if "lan_factor" in p_keys else 75
+        mod += (lf - 75) * 0.14
+    return mod
+
+
+def _player_power_1v1(
+    p: sqlite3.Row,
+    is_clutch_game: bool,
+    energy: int = 85,
+    leg_bonus: float = 0.0,
+    is_lan_stage: bool = False,
+) -> float:
     base = (
         p["overall"] * 0.45
         + p["neutral"] * 0.17
@@ -48,7 +69,7 @@ def _player_power_1v1(p: sqlite3.Row, is_clutch_game: bool, energy: int = 85, le
     form_mod = (p["form"] - 75) * 0.09
     energy_mod = (energy - 70) * 0.06 if p["is_user"] else 0.0
     elo_anchor = (p["elo_1v1"] - 1700) * 0.004
-    return base + form_mod + energy_mod + elo_anchor + leg_bonus
+    return base + form_mod + energy_mod + elo_anchor + leg_bonus + _phase_and_lan_modifier(p, is_lan_stage)
 
 
 def _duo_power_2v2(
@@ -59,23 +80,29 @@ def _duo_power_2v2(
     user_energy: int = 85,
     comp_mod: float = 0.0,
     leg_bonus_avg: float = 0.0,
+    is_lan_stage: bool = False,
 ) -> float:
     def single(p: sqlite3.Row) -> float:
         e_mod = (user_energy - 70) * 0.05 if p["is_user"] else 0.0
+        p_keys = p.keys() if hasattr(p, "keys") else []
+        ind_e = int(p["elo_2v2_individual"]) if ("elo_2v2_individual" in p_keys and p["elo_2v2_individual"]) else int(p["elo_1v1"] or 1700)
+        elo_anchor = (ind_e - 1700) * 0.004
         return (
-            p["overall"] * 0.35
-            + p["teamplay"] * 0.25
-            + p["neutral"] * 0.15
-            + p["punish"] * 0.15
+            p["overall"] * 0.42
+            + p["teamplay"] * 0.20
+            + p["neutral"] * 0.14
+            + p["punish"] * 0.13
             + p["mental"] * (0.15 if is_clutch_game else 0.10)
             + (p["form"] - 75) * 0.08
+            + elo_anchor
             + e_mod
+            + _phase_and_lan_modifier(p, is_lan_stage)
         )
 
-    chem_mod = (chemistry - 55) * 0.14
+    chem_mod = (chemistry - 62) * 0.055
     same_org = bool(pa["organization_id"] and pa["organization_id"] == pb["organization_id"])
-    org_synergy_bonus = 2.5 if same_org else 0.0
-    return (single(pa) + single(pb)) / 2.0 + chem_mod + org_synergy_bonus + comp_mod + leg_bonus_avg
+    org_synergy_bonus = 1.0 if same_org else 0.0
+    return (single(pa) + single(pb)) / 2.0 + chem_mod + org_synergy_bonus + comp_mod + (leg_bonus_avg * 0.65)
 
 
 def _trio_power_3v3(
@@ -85,27 +112,33 @@ def _trio_power_3v3(
     user_energy: int = 85,
     comp_mod: float = 0.0,
     leg_bonus_avg: float = 0.0,
+    is_lan_stage: bool = False,
 ) -> float:
     def single(p: sqlite3.Row) -> float:
         e_mod = (user_energy - 70) * 0.05 if p["is_user"] else 0.0
+        p_keys = p.keys() if hasattr(p, "keys") else []
+        e3 = int(p["elo_3v3"]) if ("elo_3v3" in p_keys and p["elo_3v3"]) else int(p["elo_1v1"] or 1600)
+        elo_anchor = (e3 - 1600) * 0.004
         return (
-            p["overall"] * 0.34
-            + p["teamplay"] * 0.27
-            + p["neutral"] * 0.15
-            + p["punish"] * 0.14
+            p["overall"] * 0.40
+            + p["teamplay"] * 0.22
+            + p["neutral"] * 0.14
+            + p["punish"] * 0.13
             + p["mental"] * (0.15 if is_clutch_game else 0.10)
             + (p["form"] - 75) * 0.08
+            + elo_anchor
             + e_mod
+            + _phase_and_lan_modifier(p, is_lan_stage)
         )
 
-    chem_mod = (chemistry - 55) * 0.14
+    chem_mod = (chemistry - 62) * 0.050
     orgs = [p["organization_id"] for p in players if p["organization_id"]]
     org_bonus = 0.0
     if len(orgs) == 3 and len(set(orgs)) == 1:
-        org_bonus = 3.2
+        org_bonus = 1.2
     elif len(orgs) >= 2 and len(set(orgs)) < len(orgs):
-        org_bonus = 1.6
-    return (sum(single(p) for p in players) / max(1, len(players))) + chem_mod + org_bonus + comp_mod + leg_bonus_avg
+        org_bonus = 0.6
+    return (sum(single(p) for p in players) / max(1, len(players))) + chem_mod + org_bonus + comp_mod + (leg_bonus_avg * 0.60)
 
 
 def _win_probability(power_1: float, power_2: float) -> float:
@@ -133,6 +166,13 @@ def simulate_single_game(
     s1, s2 = series_row["score1"], series_row["score2"]
     is_clutch = (s1 == needed - 1) or (s2 == needed - 1)
 
+    # Detect LAN / BCX presencial stage (activates `lan_factor`!)
+    is_lan_stage = False
+    if series_row["tournament_id"]:
+        t_tier_row = conn.execute("SELECT tier FROM tournaments WHERE id = ?", (series_row["tournament_id"],)).fetchone()
+        if t_tier_row and t_tier_row["tier"] in ("lan", "bcx"):
+            is_lan_stage = True
+
     def load_player(pid: Optional[int]) -> Optional[sqlite3.Row]:
         if not pid:
             return None
@@ -144,6 +184,18 @@ def simulate_single_game(
     p2a = load_player(series_row["p2_a_id"])
     p2b = load_player(series_row["p2_b_id"])
     p2c = load_player(series_row["p2_c_id"]) if "p2_c_id" in series_row.keys() else None
+
+    # Official Rivalry match raises Mental clutch pressure throughout the entire series!
+    if series_row["involves_user"]:
+        u_is_s1 = any(p and p["is_user"] for p in (p1a, p1b, p1c))
+        opp_primary = p2a if u_is_s1 else p1a
+        if opp_primary is not None:
+            riv_hit = conn.execute(
+                "SELECT 1 FROM rivalries WHERE career_id = ? AND opponent_id = ? AND is_official = 1 LIMIT 1",
+                (series_row["career_id"], opp_primary["id"]),
+            ).fetchone()
+            if riv_hit:
+                is_clutch = True
 
     p1a_leg = _pick_legend(p1a, s1 < s2, rng) if p1a else "Bödvar"
     p1b_leg = _pick_legend(p1b, s1 < s2, rng) if p1b else None
@@ -190,8 +242,8 @@ def simulate_single_game(
             (get_legend_proficiency(conn, p["id"], lg)["proficiency_bonus"] for p, lg in ((p2a, p2a_leg), (p2b, p2b_leg), (p2c, p2c_leg)) if p["is_user"]),
             0.0,
         )
-        pow1 = _trio_power_3v3([p1a, p1b, p1c], chem1, is_clutch, user_energy, comp_mod=cmod1, leg_bonus_avg=b1)
-        pow2 = _trio_power_3v3([p2a, p2b, p2c], chem2, is_clutch, user_energy, comp_mod=cmod2, leg_bonus_avg=b2)
+        pow1 = _trio_power_3v3([p1a, p1b, p1c], chem1, is_clutch, user_energy, comp_mod=cmod1, leg_bonus_avg=b1, is_lan_stage=is_lan_stage)
+        pow2 = _trio_power_3v3([p2a, p2b, p2c], chem2, is_clutch, user_energy, comp_mod=cmod2, leg_bonus_avg=b2, is_lan_stage=is_lan_stage)
         maps = TOURNAMENT_MAPS_2V2
     elif mode == "2v2" and p1a and p1b and p2a and p2b:
         def load_duo_info(pa: sqlite3.Row, pb: sqlite3.Row) -> tuple[int, str, str, float]:
@@ -222,14 +274,14 @@ def simulate_single_game(
             get_legend_proficiency(conn, p2b["id"], p2b_leg)["proficiency_bonus"] if p2b["is_user"] else 0.0
         )
 
-        pow1 = _duo_power_2v2(p1a, p1b, chem1, is_clutch, user_energy, comp_mod=cmod1, leg_bonus_avg=b1)
-        pow2 = _duo_power_2v2(p2a, p2b, chem2, is_clutch, user_energy, comp_mod=cmod2, leg_bonus_avg=b2)
+        pow1 = _duo_power_2v2(p1a, p1b, chem1, is_clutch, user_energy, comp_mod=cmod1, leg_bonus_avg=b1, is_lan_stage=is_lan_stage)
+        pow2 = _duo_power_2v2(p2a, p2b, chem2, is_clutch, user_energy, comp_mod=cmod2, leg_bonus_avg=b2, is_lan_stage=is_lan_stage)
         maps = TOURNAMENT_MAPS_2V2
     else:
         b1 = get_legend_proficiency(conn, p1a["id"], p1a_leg)["proficiency_bonus"] if (p1a and p1a["is_user"]) else 0.0
         b2 = get_legend_proficiency(conn, p2a["id"], p2a_leg)["proficiency_bonus"] if (p2a and p2a["is_user"]) else 0.0
-        pow1 = _player_power_1v1(p1a, is_clutch, user_energy, leg_bonus=b1) if p1a else 70.0
-        pow2 = _player_power_1v1(p2a, is_clutch, user_energy, leg_bonus=b2) if p2a else 70.0
+        pow1 = _player_power_1v1(p1a, is_clutch, user_energy, leg_bonus=b1, is_lan_stage=is_lan_stage) if p1a else 70.0
+        pow2 = _player_power_1v1(p2a, is_clutch, user_energy, leg_bonus=b2, is_lan_stage=is_lan_stage) if p2a else 70.0
         maps = TOURNAMENT_MAPS_1V1
 
     prob1 = _win_probability(pow1, pow2)

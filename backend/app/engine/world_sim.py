@@ -16,6 +16,7 @@ import sqlite3
 from typing import Optional
 
 from app.data.pr_2026 import SECRET_PRODIGY_BH_ID
+from app.data.top_legends import add_xp_to_top_legends
 from app.engine.elo import recalculate_player_overall
 
 
@@ -243,6 +244,18 @@ def recalculate_world_pr(conn: sqlite3.Connection, career_id: int) -> None:
     )
 
 
+def _resolve_career_active_region(conn: sqlite3.Connection, career_id: int) -> str:
+    row = conn.execute(
+        "SELECT region, bootcamp_region, bootcamp_weeks_remaining FROM careers WHERE id = ?",
+        (career_id,),
+    ).fetchone()
+    if not row:
+        return "BRZ"
+    if row["bootcamp_region"] and int(row["bootcamp_weeks_remaining"] or 0) > 0:
+        return str(row["bootcamp_region"])
+    return str(row["region"] or "BRZ")
+
+
 def _fetch_priority_ladder_players(conn: sqlite3.Connection, career_id: int) -> list[sqlite3.Row]:
     """
     Guarantees that important world NPCs ALWAYS participate in Ranked ladder simulation:
@@ -259,7 +272,12 @@ def _fetch_priority_ladder_players(conn: sqlite3.Connection, career_id: int) -> 
     return conn.execute(
         """
         SELECT DISTINCT p.id, p.overall, p.elo_1v1, p.peak_elo_1v1, p.wins_1v1, p.losses_1v1, p.form,
-               p.main_legend_level, COALESCE(p.main_legend_xp, 0) AS main_xp
+               COALESCE(p.elo_2v2_individual, p.elo_1v1) AS elo_2v2_ind,
+               COALESCE(p.peak_elo_2v2_individual, p.peak_elo_1v1) AS peak_2v2_ind,
+               COALESCE(p.elo_3v3, 1500) AS elo_3v3,
+               COALESCE(p.peak_elo_3v3, 1500) AS peak_3v3,
+               p.main_legend, p.secondary_legend, p.main_legend_level, p.secondary_legend_level,
+               COALESCE(p.main_legend_xp, 0) AS main_xp, p.top_legends_json
         FROM players p
         WHERE p.career_id = ? AND p.is_user = 0
           AND (
@@ -294,59 +312,92 @@ def _fetch_priority_ladder_players(conn: sqlite3.Connection, career_id: int) -> 
     ).fetchall()
 
 
-def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: random.Random) -> dict:
+def _simulate_npc_ranked_ladder(
+    conn: sqlite3.Connection,
+    career_id: int,
+    rng: random.Random,
+    user_active_region: Optional[str] = None,
+) -> dict:
     """
-    Simulates variable weekly Ranked 1v1, 2v2 & 3v3 matches played by NPCs across all 9 regions!
-    Top 260 players per region + priority NPCs (Zattana, friends, duo/trio/ORG) + 1,100 random grinders play games each week,
-    creating real ELO movement, Legend XP growth (unlocking Lv. 100 organically!), and live Valhallan turnover!
+    Full-Server + High-OVR Global Ranked 1v1, 2v2 & 3v3 Simulation (v0.17.0):
+      - Simulates 100% of ALL players in the user's active server (~5,000 players) so ZERO players freeze after resets!
+      - Simulates 100% of ALL players with OVR >= 84 across ALL other 8 servers!
+      - Plus Top 180 per other server + Priority Cohort (Zattana, friends, ORG, duo/trio partners)!
+      - Accelerates post-reset climbing when `elo < target_elo - 250` so high-OVR pros exit Gold/Plat cleanly!
+      - Updates `elo_1v1`, `elo_2v2_individual`, `elo_3v3` (realistic <=2390 cap), `main_legend_xp`, AND `top_legends_json`!
     """
-    # 1. Select top 260 per region (fast window query) + priority NPCs + 1100 random players across the full ladder
-    top_rows = conn.execute(
+    active_reg = user_active_region or _resolve_career_active_region(conn, career_id)
+
+    # 1a. 100% of ALL NPCs in the user's active server (including bootcampers currently in active_reg!)
+    local_rows = conn.execute(
+        """
+        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
+               COALESCE(elo_2v2_individual, elo_1v1) AS elo_2v2_ind,
+               COALESCE(peak_elo_2v2_individual, peak_elo_1v1) AS peak_2v2_ind,
+               COALESCE(elo_3v3, 1500) AS elo_3v3,
+               COALESCE(peak_elo_3v3, 1500) AS peak_3v3,
+               main_legend, secondary_legend, main_legend_level, secondary_legend_level,
+               COALESCE(main_legend_xp, 0) AS main_xp, top_legends_json
+        FROM players
+        WHERE career_id = ? AND is_user = 0
+          AND (region = ? OR (bootcamp_region = ? AND bootcamp_weeks_remaining > 0))
+        """,
+        (career_id, active_reg, active_reg),
+    ).fetchall()
+
+    # 1b. 100% of ALL OVR >= 84 players across ALL OTHER servers!
+    global_elite_rows = conn.execute(
+        """
+        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
+               COALESCE(elo_2v2_individual, elo_1v1) AS elo_2v2_ind,
+               COALESCE(peak_elo_2v2_individual, peak_elo_1v1) AS peak_2v2_ind,
+               COALESCE(elo_3v3, 1500) AS elo_3v3,
+               COALESCE(peak_elo_3v3, 1500) AS peak_3v3,
+               main_legend, secondary_legend, main_legend_level, secondary_legend_level,
+               COALESCE(main_legend_xp, 0) AS main_xp, top_legends_json
+        FROM players
+        WHERE career_id = ? AND is_user = 0 AND overall >= 84 AND region != ?
+        """,
+        (career_id, active_reg),
+    ).fetchall()
+
+    # 1c. Top 180 per other server so every foreign leaderboard stays alive and fluid
+    other_top_rows = conn.execute(
         """
         WITH ranked AS (
             SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
-                   main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp,
-                   ROW_NUMBER() OVER (PARTITION BY region ORDER BY elo_1v1 DESC) AS rn
+                   COALESCE(elo_2v2_individual, elo_1v1) AS elo_2v2_ind,
+                   COALESCE(peak_elo_2v2_individual, peak_elo_1v1) AS peak_2v2_ind,
+                   COALESCE(elo_3v3, 1500) AS elo_3v3,
+                   COALESCE(peak_elo_3v3, 1500) AS peak_3v3,
+                   main_legend, secondary_legend, main_legend_level, secondary_legend_level,
+                   COALESCE(main_legend_xp, 0) AS main_xp, top_legends_json,
+                   ROW_NUMBER() OVER (PARTITION BY region ORDER BY overall DESC, elo_1v1 DESC) AS rn
             FROM players
-            WHERE career_id = ? AND is_user = 0
+            WHERE career_id = ? AND is_user = 0 AND region != ?
         )
-        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form, main_legend_level, main_xp
+        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
+               elo_2v2_ind, peak_2v2_ind, elo_3v3, peak_3v3,
+               main_legend, secondary_legend, main_legend_level, secondary_legend_level,
+               main_xp, top_legends_json
         FROM ranked
-        WHERE rn <= 260
+        WHERE rn <= 180
         """,
-        (career_id,),
+        (career_id, active_reg),
     ).fetchall()
 
     priority_rows = _fetch_priority_ladder_players(conn, career_id)
-    seen_ids = {r["id"] for r in top_rows}
-    merged_base = list(top_rows)
-    for pr in priority_rows:
-        if pr["id"] not in seen_ids:
-            seen_ids.add(pr["id"])
-            merged_base.append(pr)
 
-    # Sample across the entire ID range (not only the lowest IDs!) so tail players also move organically
-    id_bounds = conn.execute(
-        "SELECT MIN(id), MAX(id) FROM players WHERE career_id = ? AND is_user = 0",
-        (career_id,),
-    ).fetchone()
-    min_id = int(id_bounds[0] or 0)
-    max_id = int(id_bounds[1] or min_id)
-    start_id = rng.randint(min_id, max(min_id, max_id - 8000)) if max_id > min_id else min_id
+    seen_ids: set[int] = set()
+    batch_players: list[sqlite3.Row] = []
+    for grp in (local_rows, global_elite_rows, other_top_rows, priority_rows):
+        for r in grp:
+            rid = int(r["id"])
+            if rid not in seen_ids:
+                seen_ids.add(rid)
+                batch_players.append(r)
 
-    extra_rows = conn.execute(
-        """
-        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
-               main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp
-        FROM players
-        WHERE career_id = ? AND is_user = 0 AND id >= ? AND (id % 37 = ? OR id % 53 = ?)
-        LIMIT 1100
-        """,
-        (career_id, start_id, rng.randint(0, 36), rng.randint(0, 52)),
-    ).fetchall()
-
-    batch_players = merged_base + [r for r in extra_rows if r["id"] not in seen_ids]
-    p_updates: list[tuple[int, int, int, int, int, int, int, int]] = []
+    p_updates: list[tuple] = []
     total_1v1_games = 0
 
     for p in batch_players:
@@ -355,56 +406,99 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
         peak = int(p["peak_elo_1v1"] or elo)
         form = int(p["form"] or 75)
 
-        # Variable number of ranked games per week skip! Active pros grind harder (increased v11 volume!)
-        if ovr >= 86 or elo >= 2200:
-            games = rng.randint(10, 28)
+        target_elo = 1040.0 + ovr * 17.8 + (form - 75) * 3.8
+        post_reset_lag = (target_elo - elo) >= 240.0
+
+        # Active pros grind harder; players lagging far below true skill after a split reset recover rapidly!
+        if post_reset_lag and ovr >= 80:
+            games = rng.randint(18, 34)
+        elif post_reset_lag:
+            games = rng.randint(12, 24)
+        elif ovr >= 86 or elo >= 2200:
+            games = rng.randint(10, 26)
         elif elo >= 1750:
-            games = rng.randint(7, 22)
+            games = rng.randint(7, 20)
         else:
-            games = rng.randint(5, 16)
+            games = rng.randint(4, 14)
         total_1v1_games += games
 
-        # Natural skill equilibrium ELO + weekly hot-streak / tilt variance
-        target_elo = 1040.0 + ovr * 17.8 + (form - 75) * 3.8
-        elo_gap = (target_elo - elo) / 290.0
-        streak_noise = rng.gauss(0.0, 0.13)
-        win_prob = max(0.22, min(0.82, 0.50 + elo_gap * 0.24 + streak_noise))
+        elo_gap = (target_elo - elo) / (240.0 if post_reset_lag else 295.0)
+        streak_noise = rng.gauss(0.0, 0.10 if post_reset_lag else 0.13)
+        win_prob = max(0.22, min(0.86 if post_reset_lag else 0.81, 0.50 + elo_gap * 0.27 + streak_noise))
 
         wins_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         losses_add = games - wins_add
         net_w = wins_add - losses_add
 
-        k_per_game = 14.0 if elo < 2200 else (11.5 if elo < 2600 else 9.0)
-        elo_delta = round(net_w * k_per_game + rng.uniform(-6.0, 6.0))
-        new_elo = max(950, min(3350, elo + elo_delta))
+        if post_reset_lag and elo < 2200:
+            k_per_game = 15.8
+        elif elo < 2200:
+            k_per_game = 13.8
+        elif elo < 2600:
+            k_per_game = 11.0
+        else:
+            k_per_game = 8.5
+        elo_delta = round(net_w * k_per_game + rng.uniform(-5.0, 5.0))
+        new_elo = max(950, min(3250, elo + elo_delta))
         new_peak = max(peak, new_elo)
 
-        form_shift = max(-9, min(9, round(net_w * 1.4 + rng.uniform(-3.0, 3.0))))
+        # Keep Individual 2v2 ELO alive & post-reset responsive so 2v2 matchmaking bands stay diverse!
+        cur_2v2_ind = int(p["elo_2v2_ind"] or elo)
+        peak_2v2_ind = int(p["peak_2v2_ind"] or cur_2v2_ind)
+        target_2v2_ind = max(1050.0, min(3120.0, target_elo - 20.0))
+        drift_2v2 = round((target_2v2_ind - cur_2v2_ind) * (0.28 if (target_2v2_ind - cur_2v2_ind) > 220 else 0.14) + rng.uniform(-22.0, 22.0))
+        new_2v2_ind = max(980, min(3180, cur_2v2_ind + drift_2v2))
+        new_peak_2v2_ind = max(peak_2v2_ind, new_2v2_ind)
+
+        # Realistic 3v3 ELO (scarce unpopular queue: top pros sit around 2100..2385!)
+        cur_3v3 = int(p["elo_3v3"] or 1500)
+        peak_3v3 = int(p["peak_3v3"] or cur_3v3)
+        target_3v3 = max(1120.0, min(2355.0, 1020.0 + ovr * 13.4 + (form - 75) * 1.4))
+        drift_3v3 = round((target_3v3 - cur_3v3) * 0.16 + rng.uniform(-16.0, 16.0))
+        new_3v3 = max(1000, min(2390, cur_3v3 + drift_3v3))
+        new_peak_3v3 = max(peak_3v3, new_3v3)
+
+        form_shift = max(-9, min(9, round(net_w * 1.3 + rng.uniform(-3.0, 3.0))))
         new_form = max(45, min(99, form + form_shift))
 
-        # Every NPC earns Legend XP on their Main Legend as they play!
+        # Slower, realistic Legend XP gain (~42% slower than v0.16) synced into `top_legends_json`!
         cur_lv = max(1, int(p["main_legend_level"] or 1))
         cur_xp = max(int(p["main_xp"] or 0), round(140 * ((cur_lv - 1) ** 1.62)) if cur_lv > 1 else 0)
-        xp_gain = wins_add * rng.randint(105, 130) + losses_add * rng.randint(55, 75)
-        new_xp = cur_xp + xp_gain
-        new_lv = max(cur_lv, _fast_level_from_xp(new_xp))
+        xp_gain = wins_add * rng.randint(58, 76) + losses_add * rng.randint(28, 42)
+        new_top_json, new_lv, new_xp = add_xp_to_top_legends(
+            p["top_legends_json"],
+            p["main_legend"],
+            xp_gain,
+            fallback_level=cur_lv,
+            fallback_xp=cur_xp,
+            secondary_legend=p["secondary_legend"],
+            secondary_level=int(p["secondary_legend_level"] or 10),
+            overall=ovr,
+            seed_val=int(p["id"]),
+        )
 
         p_updates.append(
-            (new_elo, new_peak, int(p["wins_1v1"]) + wins_add, int(p["losses_1v1"]) + losses_add, new_form, new_xp, new_lv, p["id"])
+            (
+                new_elo, new_peak, int(p["wins_1v1"]) + wins_add, int(p["losses_1v1"]) + losses_add,
+                new_2v2_ind, new_peak_2v2_ind, new_3v3, new_peak_3v3,
+                new_form, new_xp, new_lv, new_top_json, p["id"],
+            )
         )
 
     if p_updates:
         conn.executemany(
             """
             UPDATE players
-            SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?, form = ?,
-                main_legend_xp = ?, main_legend_level = ?
+            SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?,
+                elo_2v2_individual = ?, peak_elo_2v2_individual = ?,
+                elo_3v3 = ?, peak_elo_3v3 = ?,
+                form = ?, main_legend_xp = ?, main_legend_level = ?, top_legends_json = ?
             WHERE id = ?
             """,
             p_updates,
         )
 
-    # 2. Simulate Ranked 2v2 activity for ~750 active NPC duos
+    # 2. Simulate 100% of active NPC 2v2 Duos in user's active server + Top 550 global duos!
     duo_rows = conn.execute(
         """
         SELECT d.id, d.player1_id, d.player2_id, d.elo_2v2, d.peak_elo_2v2, d.wins, d.losses, d.chemistry,
@@ -414,33 +508,43 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
         JOIN players p2 ON p2.id = d.player2_id
         WHERE d.career_id = ? AND d.is_active = 1 AND d.md10_completed = 1
           AND p1.is_user = 0 AND p2.is_user = 0
-        ORDER BY d.elo_2v2 DESC
-        LIMIT 750
+          AND (
+              d.region = ?
+              OR d.id IN (
+                  SELECT d2.id FROM duos d2
+                  WHERE d2.career_id = ? AND d2.is_active = 1 AND d2.md10_completed = 1
+                  ORDER BY d2.elo_2v2 DESC LIMIT 550
+              )
+          )
         """,
-        (career_id,),
+        (career_id, active_reg, career_id),
     ).fetchall()
 
     d_updates: list[tuple[int, int, int, int, int, int]] = []
     extra_xp_pids: list[tuple[int, int]] = []
     for d in duo_rows:
-        if rng.random() > 0.78:
-            continue
-        games = rng.randint(6, 18)
         avg_ovr = (int(d["o1"]) + int(d["o2"])) / 2.0
         chem = int(d["chemistry"] or 60)
         elo = int(d["elo_2v2"])
         peak = int(d["peak_elo_2v2"] or elo)
 
-        target_elo = 1050.0 + avg_ovr * 17.5 + (chem - 60) * 2.2
-        win_prob = max(0.24, min(0.80, 0.50 + ((target_elo - elo) / 300.0) * 0.24 + rng.gauss(0.0, 0.12)))
+        # Realistic 2v2 ELO ceiling mirroring 1v1 (prevents 3150-3350 runaway duos!)
+        target_elo = min(3060.0, 1035.0 + avg_ovr * 17.5 + (chem - 60) * 1.65)
+        post_reset_lag = (target_elo - elo) >= 240.0
+        if not post_reset_lag and rng.random() > 0.80:
+            continue
+
+        games = rng.randint(12, 24) if post_reset_lag else rng.randint(6, 16)
+        win_prob = max(0.24, min(0.84 if post_reset_lag else 0.79, 0.50 + ((target_elo - elo) / 270.0) * 0.25 + rng.gauss(0.0, 0.11)))
         w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         l_add = games - w_add
-        delta = round((w_add - l_add) * 12.5 + rng.uniform(-5.0, 5.0))
-        new_elo = max(1000, min(3350, elo + delta))
+        k_2v2 = 14.5 if (post_reset_lag and elo < 2200) else (12.0 if elo < 2450 else 8.5)
+        delta = round((w_add - l_add) * k_2v2 + rng.uniform(-4.0, 4.0))
+        new_elo = max(1000, min(3120, elo + delta))
         new_peak = max(peak, new_elo)
         new_chem = max(35, min(100, chem + (1 if w_add > l_add else (-1 if l_add - w_add >= 3 else 0))))
         d_updates.append((new_elo, new_peak, int(d["wins"]) + w_add, int(d["losses"]) + l_add, new_chem, d["id"]))
-        xp_2 = w_add * 95 + l_add * 50
+        xp_2 = w_add * 52 + l_add * 26
         extra_xp_pids.append((xp_2, d["player1_id"]))
         extra_xp_pids.append((xp_2, d["player2_id"]))
 
@@ -454,7 +558,8 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
             d_updates,
         )
 
-    # 3. Simulate Ranked 3v3 activity for ~240 active NPC trios
+    # 3. Simulate 100% of active NPC 3v3 Trios in user's active server + Top 240 global trios!
+    #    Calibrated for Brawlhalla's low-population 3v3 ladder (realistic peak ~2150..2390!)
     trio_rows = conn.execute(
         """
         SELECT t.id, t.player1_id, t.player2_id, t.player3_id, t.elo_3v3, t.peak_elo_3v3, t.wins, t.losses, t.chemistry,
@@ -465,31 +570,39 @@ def _simulate_npc_ranked_ladder(conn: sqlite3.Connection, career_id: int, rng: r
         JOIN players p3 ON p3.id = t.player3_id
         WHERE t.career_id = ? AND t.is_active = 1 AND t.md10_completed = 1
           AND p1.is_user = 0 AND p2.is_user = 0 AND p3.is_user = 0
-        ORDER BY t.elo_3v3 DESC
-        LIMIT 240
+          AND (
+              t.region = ?
+              OR t.id IN (
+                  SELECT t2.id FROM trios t2
+                  WHERE t2.career_id = ? AND t2.is_active = 1 AND t2.md10_completed = 1
+                  ORDER BY t2.elo_3v3 DESC LIMIT 240
+              )
+          )
         """,
-        (career_id,),
+        (career_id, active_reg, career_id),
     ).fetchall()
 
     t_updates: list[tuple[int, int, int, int, int, int]] = []
     for t in trio_rows:
-        if rng.random() > 0.65:
-            continue
-        games = rng.randint(4, 12)
         avg_ovr = (int(t["o1"]) + int(t["o2"]) + int(t["o3"])) / 3.0
         chem = int(t["chemistry"] or 60)
         elo = int(t["elo_3v3"])
         peak = int(t["peak_elo_3v3"] or elo)
-        target_elo = 1050.0 + avg_ovr * 17.4 + (chem - 60) * 2.1
-        win_prob = max(0.24, min(0.80, 0.50 + ((target_elo - elo) / 300.0) * 0.24 + rng.gauss(0.0, 0.12)))
+        target_elo = min(2345.0, 1015.0 + avg_ovr * 13.5 + (chem - 60) * 1.4)
+        post_reset_lag = (target_elo - elo) >= 220.0
+        if not post_reset_lag and rng.random() > 0.65:
+            continue
+        games = rng.randint(8, 16) if post_reset_lag else rng.randint(3, 10)
+        win_prob = max(0.24, min(0.80, 0.50 + ((target_elo - elo) / 280.0) * 0.24 + rng.gauss(0.0, 0.11)))
         w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         l_add = games - w_add
-        delta = round((w_add - l_add) * 12.0 + rng.uniform(-4.0, 4.0))
-        new_elo = max(1000, min(3350, elo + delta))
+        k_3v3 = 12.5 if elo < 2100 else (7.5 if elo < 2250 else 4.0)
+        delta = round((w_add - l_add) * k_3v3 + rng.uniform(-3.0, 3.0))
+        new_elo = max(1000, min(2395, elo + delta))
         new_peak = max(peak, new_elo)
         new_chem = max(35, min(100, chem + (1 if w_add > l_add else (-1 if l_add - w_add >= 3 else 0))))
         t_updates.append((new_elo, new_peak, int(t["wins"]) + w_add, int(t["losses"]) + l_add, new_chem, t["id"]))
-        xp_3 = w_add * 85 + l_add * 45
+        xp_3 = w_add * 45 + l_add * 22
         extra_xp_pids.append((xp_3, t["player1_id"]))
         extra_xp_pids.append((xp_3, t["player2_id"]))
         extra_xp_pids.append((xp_3, t["player3_id"]))
@@ -952,64 +1065,104 @@ def _simulate_other_region_camps(
                 )
 
 
-def simulate_daily_micro_tick(conn: sqlite3.Connection, career_id: int, rng: random.Random) -> dict:
+def simulate_daily_micro_tick(
+    conn: sqlite3.Connection,
+    career_id: int,
+    rng: random.Random,
+    user_active_region: Optional[str] = None,
+) -> dict:
     """
-    Ultra-fast (<25ms) daily ladder activity tick for Tue-Sun!
-    Keeps regional Top-55 ladders, active 2v2 duos, 3v3 trios & NPC Legend XP moving dynamically every single day!
+    Fast daily ladder activity tick for Tue-Sun (v0.17.0):
+      - Covers Top 180 + ALL OVR >= 84 in user's active server + ALL OVR >= 88 globally + Top 50 per other server + Priority Cohort!
+      - Keeps 1v1, Individual 2v2, active 2v2 Duos, and `top_legends_json` Legend XP moving every single day!
     """
+    active_reg = user_active_region or _resolve_career_active_region(conn, career_id)
+
     top_rows = conn.execute(
         """
         WITH ranked AS (
             SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
-                   main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp,
-                   ROW_NUMBER() OVER (PARTITION BY region ORDER BY elo_1v1 DESC) AS rn
+                   COALESCE(elo_2v2_individual, elo_1v1) AS elo_2v2_ind,
+                   COALESCE(peak_elo_2v2_individual, peak_elo_1v1) AS peak_2v2_ind,
+                   main_legend, secondary_legend, main_legend_level, secondary_legend_level,
+                   COALESCE(main_legend_xp, 0) AS main_xp, top_legends_json, region,
+                   ROW_NUMBER() OVER (PARTITION BY region ORDER BY overall DESC, elo_1v1 DESC) AS rn
             FROM players
             WHERE career_id = ? AND is_user = 0
         )
-        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form, main_legend_level, main_xp
+        SELECT id, overall, elo_1v1, peak_elo_1v1, wins_1v1, losses_1v1, form,
+               elo_2v2_ind, peak_2v2_ind,
+               main_legend, secondary_legend, main_legend_level, secondary_legend_level,
+               main_xp, top_legends_json
         FROM ranked
-        WHERE rn <= 55
+        WHERE (region = ? AND (rn <= 180 OR overall >= 84))
+           OR (region != ? AND (rn <= 50 OR overall >= 88))
         """,
-        (career_id,),
+        (career_id, active_reg, active_reg),
     ).fetchall()
 
     priority_daily = _fetch_priority_ladder_players(conn, career_id)
-    seen_daily = {r["id"] for r in top_rows}
-    daily_batch = list(top_rows) + [r for r in priority_daily if r["id"] not in seen_daily]
+    seen_daily = {int(r["id"]) for r in top_rows}
+    daily_batch = list(top_rows) + [r for r in priority_daily if int(r["id"]) not in seen_daily]
 
-    p_updates: list[tuple[int, int, int, int, int, int, int, int]] = []
+    p_updates: list[tuple] = []
     games_total = 0
     for p in daily_batch:
-        if rng.random() > 0.68:
-            continue
-        games = rng.randint(3, 9)
-        games_total += games
         ovr = int(p["overall"])
         elo = int(p["elo_1v1"])
         peak = int(p["peak_elo_1v1"] or elo)
         form = int(p["form"] or 75)
         target_elo = 1040.0 + ovr * 17.8 + (form - 75) * 3.8
-        win_prob = max(0.24, min(0.80, 0.50 + ((target_elo - elo) / 300.0) * 0.24 + rng.gauss(0.0, 0.11)))
+        post_reset_lag = (target_elo - elo) >= 260.0
+
+        if not post_reset_lag and rng.random() > 0.65:
+            continue
+        games = rng.randint(5, 11) if post_reset_lag else rng.randint(2, 7)
+        games_total += games
+
+        win_prob = max(0.24, min(0.85 if post_reset_lag else 0.79, 0.50 + ((target_elo - elo) / (250.0 if post_reset_lag else 300.0)) * 0.26 + rng.gauss(0.0, 0.10)))
         w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         l_add = games - w_add
-        k = 13.0 if elo < 2300 else 10.0
-        new_elo = max(950, min(3350, elo + round((w_add - l_add) * k + rng.uniform(-3.0, 3.0))))
+        k = 15.0 if (post_reset_lag and elo < 2200) else (12.8 if elo < 2300 else 9.5)
+        new_elo = max(950, min(3250, elo + round((w_add - l_add) * k + rng.uniform(-3.0, 3.0))))
         new_peak = max(peak, new_elo)
+
+        cur_2v2_ind = int(p["elo_2v2_ind"] or elo)
+        peak_2v2_ind = int(p["peak_2v2_ind"] or cur_2v2_ind)
+        target_2v2_ind = max(1050.0, min(3120.0, target_elo - 20.0))
+        new_2v2_ind = max(980, min(3180, cur_2v2_ind + round((target_2v2_ind - cur_2v2_ind) * (0.16 if post_reset_lag else 0.08) + rng.uniform(-10.0, 10.0))))
+        new_peak_2v2_ind = max(peak_2v2_ind, new_2v2_ind)
+
         new_form = max(45, min(99, form + max(-3, min(3, w_add - l_add))))
         cur_lv = max(1, int(p["main_legend_level"] or 1))
         cur_xp = max(int(p["main_xp"] or 0), round(140 * ((cur_lv - 1) ** 1.62)) if cur_lv > 1 else 0)
-        new_xp = cur_xp + w_add * rng.randint(105, 130) + l_add * rng.randint(55, 75)
-        new_lv = max(cur_lv, _fast_level_from_xp(new_xp))
+        xp_gain = w_add * rng.randint(58, 76) + l_add * rng.randint(28, 42)
+        new_top_json, new_lv, new_xp = add_xp_to_top_legends(
+            p["top_legends_json"],
+            p["main_legend"],
+            xp_gain,
+            fallback_level=cur_lv,
+            fallback_xp=cur_xp,
+            secondary_legend=p["secondary_legend"],
+            secondary_level=int(p["secondary_legend_level"] or 10),
+            overall=ovr,
+            seed_val=int(p["id"]),
+        )
         p_updates.append(
-            (new_elo, new_peak, int(p["wins_1v1"]) + w_add, int(p["losses_1v1"]) + l_add, new_form, new_xp, new_lv, p["id"])
+            (
+                new_elo, new_peak, int(p["wins_1v1"]) + w_add, int(p["losses_1v1"]) + l_add,
+                new_2v2_ind, new_peak_2v2_ind,
+                new_form, new_xp, new_lv, new_top_json, p["id"],
+            )
         )
 
     if p_updates:
         conn.executemany(
             """
             UPDATE players
-            SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?, form = ?,
-                main_legend_xp = ?, main_legend_level = ?
+            SET elo_1v1 = ?, peak_elo_1v1 = ?, wins_1v1 = ?, losses_1v1 = ?,
+                elo_2v2_individual = ?, peak_elo_2v2_individual = ?,
+                form = ?, main_legend_xp = ?, main_legend_level = ?, top_legends_json = ?
             WHERE id = ?
             """,
             p_updates,
@@ -1024,25 +1177,33 @@ def simulate_daily_micro_tick(conn: sqlite3.Connection, career_id: int, rng: ran
         JOIN players p2 ON p2.id = d.player2_id
         WHERE d.career_id = ? AND d.is_active = 1 AND d.md10_completed = 1
           AND p1.is_user = 0 AND p2.is_user = 0
-        ORDER BY d.elo_2v2 DESC
-        LIMIT 140
+          AND (
+              d.region = ?
+              OR d.id IN (
+                  SELECT d2.id FROM duos d2
+                  WHERE d2.career_id = ? AND d2.is_active = 1 AND d2.md10_completed = 1
+                  ORDER BY d2.elo_2v2 DESC LIMIT 120
+              )
+          )
         """,
-        (career_id,),
+        (career_id, active_reg, career_id),
     ).fetchall()
 
     d_updates: list[tuple[int, int, int, int, int]] = []
     for d in duo_rows:
-        if rng.random() > 0.35:
-            continue
-        games = rng.randint(1, 3)
         avg_ovr = (int(d["o1"]) + int(d["o2"])) / 2.0
         elo = int(d["elo_2v2"])
         peak = int(d["peak_elo_2v2"] or elo)
-        target_elo = 1050.0 + avg_ovr * 17.5 + (int(d["chemistry"] or 60) - 60) * 2.2
-        win_prob = max(0.25, min(0.78, 0.50 + ((target_elo - elo) / 300.0) * 0.24 + rng.gauss(0.0, 0.10)))
+        target_elo = min(3060.0, 1035.0 + avg_ovr * 17.5 + (int(d["chemistry"] or 60) - 60) * 1.65)
+        post_reset_lag = (target_elo - elo) >= 240.0
+        if not post_reset_lag and rng.random() > 0.38:
+            continue
+        games = rng.randint(3, 6) if post_reset_lag else rng.randint(1, 3)
+        win_prob = max(0.25, min(0.83 if post_reset_lag else 0.78, 0.50 + ((target_elo - elo) / 270.0) * 0.25 + rng.gauss(0.0, 0.10)))
         w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         l_add = games - w_add
-        new_elo = max(1000, min(3350, elo + round((w_add - l_add) * 11.5)))
+        k_2 = 13.5 if (post_reset_lag and elo < 2200) else 10.5
+        new_elo = max(1000, min(3120, elo + round((w_add - l_add) * k_2)))
         d_updates.append((new_elo, max(peak, new_elo), int(d["wins"]) + w_add, int(d["losses"]) + l_add, d["id"]))
 
     if d_updates:
@@ -1216,11 +1377,13 @@ def simulate_world_week(
         (career_id,),
     )
 
-    # 2. Variable Ranked 1v1 & 2v2 simulation across all regions
-    ladder_stats = _simulate_npc_ranked_ladder(conn, career_id, rng)
+    # 2. Full-Server + High-OVR Global Ranked 1v1, 2v2 & 3v3 simulation
+    ladder_stats = _simulate_npc_ranked_ladder(conn, career_id, rng, user_active_region=user_active_region)
 
-    # 3. Dynamic NPC OVR/Attribute Evolution + Breakouts + Hidden Prodigy
+    # 3. Dynamic NPC OVR/Attribute Evolution + Breakouts + Hidden Prodigy + Weekly Career Phases (Prime/Slump)
     evolved = _simulate_npc_evolution(conn, career_id, season, week, rng, now, event_date=event_date)
+    from app.engine.longevity import tick_weekly_career_phases
+    tick_weekly_career_phases(conn, career_id, season, week, event_date or "2026-01-05", rng=rng, now=now)
 
     # 4. Free Agent Hiring, ORG Transfers & New Serious Brawlhalla Clans Emerging!
     market_stats = _simulate_org_market_and_new_clans(conn, career_id, season, week, rng, now, event_date=event_date)

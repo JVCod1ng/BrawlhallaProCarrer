@@ -11,6 +11,7 @@ import {
   Users,
   UsersRound,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "../api/client";
 import { LegendAvatar, OvrBadge, Panel, PlayerNameTag, RankBanner, StatBar } from "../components/UiKit";
@@ -23,6 +24,7 @@ export function RankedPage({
   onNavigate,
   onReloadDashboard,
   onNotify,
+  onSpamLockChange,
 }: {
   careerId: number;
   onOpenMatchday: (seriesId: number) => void;
@@ -30,13 +32,21 @@ export function RankedPage({
   onNavigate: (tab: string) => void;
   onReloadDashboard: () => Promise<void>;
   onNotify: (msg: string, kind?: "ok" | "err") => void;
+  onSpamLockChange?: (locked: boolean) => void;
 }) {
   const [data, setData] = useState<RankedOverviewData | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [spammingMode, setSpammingMode] = useState<"1v1" | "2v2" | "3v3" | null>(null);
   const [selectedPartnerId, setSelectedPartnerId] = useState<number | null>(null);
   const [selectedTrioId, setSelectedTrioId] = useState<number | null>(null);
   const [spamResult, setSpamResult] = useState<SpamRankedSessionResult | null>(null);
+
+  useEffect(() => {
+    return () => {
+      onSpamLockChange?.(false);
+    };
+  }, []);
 
   async function load() {
     try {
@@ -86,22 +96,34 @@ export function RankedPage({
     }
   }
 
-  async function handleSpamRanked(mode: "1v1" | "2v2" | "3v3") {
+  async function handleSpamRanked(mode: "1v1" | "2v2" | "3v3", count?: number) {
+    if (busy || spammingMode) return;
     setBusy(true);
+    setSpammingMode(mode);
+    onSpamLockChange?.(true);
     try {
       const pid = mode === "2v2" ? (selectedPartnerId ?? undefined) : undefined;
       const tid = mode === "3v3" ? (selectedTrioId ?? undefined) : undefined;
-      const res = await api.spamRanked(careerId, { mode, partner_id: pid, trio_id: tid });
+      const payload: { mode: "1v1" | "2v2" | "3v3"; partner_id?: number; trio_id?: number; count?: number } = {
+        mode,
+        partner_id: pid,
+        trio_id: tid,
+      };
+      if (count && count > 0) payload.count = count;
+      const res = await api.spamRanked(careerId, payload);
       setSpamResult(res);
       const deltaStr = res.total_elo_delta >= 0 ? `+${res.total_elo_delta}` : `${res.total_elo_delta}`;
+      const labelPrefix = count ? `Spammar ${res.games_played}x` : "Spammar";
       onNotify(
-        `Spammar Ranked ${mode.toUpperCase()} concluído! ${res.wins}V - ${res.losses}D (${deltaStr} ELO • ${res.total_kos} KOs • ${res.total_damage_dealt.toLocaleString()} DMG)`
+        `${labelPrefix} Ranked ${mode.toUpperCase()} concluído! ${res.wins}V - ${res.losses}D (${deltaStr} ELO • ${res.total_kos} KOs • ${res.total_damage_dealt.toLocaleString()} DMG)`
       );
       await Promise.all([load(), onReloadDashboard()]);
     } catch (err: any) {
       onNotify(err.message, "err");
     } finally {
       setBusy(false);
+      setSpammingMode(null);
+      onSpamLockChange?.(false);
     }
   }
 
@@ -136,6 +158,22 @@ export function RankedPage({
 
   return (
     <div className="space-y-6">
+      {/* Anti-Exploit Simulation Lock Overlay while Spammar Ranked is running */}
+      {spammingMode && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#07111a]/85 backdrop-blur-xs p-4">
+          <div className="rounded-2xl border-2 border-[#ffd700] bg-[#102030] px-8 py-6 max-w-md w-full text-center space-y-3 shadow-[0_0_40px_rgba(255,215,0,0.28)]">
+            <div className="mx-auto w-12 h-12 rounded-full border-4 border-[#38b6ff]/30 border-t-[#ffd700] animate-spin" />
+            <div className="text-lg font-bold uppercase text-[#ffd700] tracking-wider">
+              Simulando Ranked {spammingMode.toUpperCase()}...
+            </div>
+            <p className="text-xs text-[#b4c8db]">
+              Calculando partidas da sessão no servidor <strong>{career.region}</strong>, atualizando ELO, XP das Lendas e estatísticas.
+              A navegação fica travada até a simulação terminar.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
@@ -319,22 +357,32 @@ export function RankedPage({
             </div>
           </div>
 
-          <div className="pt-3 border-t border-[#2f5570] grid grid-cols-1 sm:grid-cols-12 gap-2">
+          <div className="pt-3 border-t border-[#2f5570] flex flex-col gap-2">
             <button
               onClick={() => handleStartRanked("1v1")}
               disabled={busy || left <= 0}
-              className="sm:col-span-7 brawl-btn-gold py-3 text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+              className="w-full brawl-btn-gold py-3 text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
             >
               <Swords className="w-4 h-4" /> Buscar Ranked 1v1
             </button>
-            <button
-              onClick={() => handleSpamRanked("1v1")}
-              disabled={busy || left <= 0}
-              title="Simular todo o limite diário restante de 1v1 de uma vez só"
-              className="sm:col-span-5 brawl-btn-slate border-[#ffd700]/60 text-[#ffd700] py-3 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
-            >
-              <FastForward className="w-4 h-4" /> Spammar ({left})
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                onClick={() => handleSpamRanked("1v1", Math.min(10, left))}
+                disabled={busy || left <= 0}
+                title="Simular 10 partidas 1v1 de uma vez (ideal para completar a MD10 em vários modos no mesmo dia!)"
+                className="brawl-btn-slate border-[#38b6ff]/70 text-[#7ae4e7] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <Zap className="w-3.5 h-3.5 text-[#38b6ff]" /> Spammar 10
+              </button>
+              <button
+                onClick={() => handleSpamRanked("1v1")}
+                disabled={busy || left <= 0}
+                title="Simular todo o limite diário restante de 1v1 de uma vez só"
+                className="brawl-btn-slate border-[#ffd700]/60 text-[#ffd700] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+              >
+                <FastForward className="w-3.5 h-3.5" /> Spammar ({left})
+              </button>
+            </div>
           </div>
         </div>
 
@@ -463,25 +511,35 @@ export function RankedPage({
                 </div>
               </div>
 
-              <div className="pt-3 border-t border-[#2f5570] grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div className="pt-3 border-t border-[#2f5570] flex flex-col gap-2">
                 <button
                   onClick={() => handleStartRanked("2v2")}
                   disabled={busy || left <= 0}
-                  className="sm:col-span-7 brawl-btn-blue py-3 text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                  className="w-full brawl-btn-blue py-3 text-xs sm:text-sm uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
                 >
                   <Users className="w-4 h-4" />
                   {selectedDuo.md10_completed
                     ? "Buscar Ranked 2v2"
                     : `MD10 2v2 (${selectedDuo.md10_games}/10)`}
                 </button>
-                <button
-                  onClick={() => handleSpamRanked("2v2")}
-                  disabled={busy || left <= 0}
-                  title="Simular todo o limite diário restante de 2v2 com esta dupla"
-                  className="sm:col-span-5 brawl-btn-slate border-[#38b6ff]/60 text-[#7ae4e7] py-3 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
-                >
-                  <FastForward className="w-4 h-4" /> Spammar ({left})
-                </button>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={() => handleSpamRanked("2v2", Math.min(10, left))}
+                    disabled={busy || left <= 0}
+                    title="Simular 10 partidas 2v2 com esta dupla (ideal para completar a MD10 rapidamente!)"
+                    className="brawl-btn-slate border-[#ffd700]/60 text-[#ffd700] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <Zap className="w-3.5 h-3.5 text-[#ffd700]" /> Spammar 10
+                  </button>
+                  <button
+                    onClick={() => handleSpamRanked("2v2")}
+                    disabled={busy || left <= 0}
+                    title="Simular todo o limite diário restante de 2v2 com esta dupla"
+                    className="brawl-btn-slate border-[#38b6ff]/60 text-[#7ae4e7] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <FastForward className="w-3.5 h-3.5" /> Spammar ({left})
+                  </button>
+                </div>
               </div>
             </>
           ) : (
@@ -590,13 +648,23 @@ export function RankedPage({
                 <UsersRound className="w-4 h-4" />
                 {selectedTrio.md10_completed ? "Buscar Ranked 3v3" : `MD10 3v3 (${selectedTrio.md10_games}/10)`}
               </button>
-              <button
-                onClick={() => handleSpamRanked("3v3")}
-                disabled={busy || left <= 0}
-                className="brawl-btn-slate border-[#38b6ff]/60 text-[#7ae4e7] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
-              >
-                <FastForward className="w-4 h-4" /> Spammar 3v3 ({left})
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => handleSpamRanked("3v3", Math.min(10, left))}
+                  disabled={busy || left <= 0}
+                  title="Simular 10 partidas 3v3 (ideal para completar a MD10 rapidamente!)"
+                  className="brawl-btn-slate border-[#ffd700]/60 text-[#ffd700] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  <Zap className="w-3.5 h-3.5 text-[#ffd700]" /> Spammar 10
+                </button>
+                <button
+                  onClick={() => handleSpamRanked("3v3")}
+                  disabled={busy || left <= 0}
+                  className="brawl-btn-slate border-[#38b6ff]/60 text-[#7ae4e7] py-2.5 text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40"
+                >
+                  <FastForward className="w-3.5 h-3.5" /> Spammar ({left})
+                </button>
+              </div>
             </div>
           </div>
         ) : (

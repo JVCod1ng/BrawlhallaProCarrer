@@ -133,16 +133,17 @@ def seed_npc_trios_for_career(
         for i in range(0, len(avail) - 2, 3):
             a, b, c = avail[i], avail[i + 1], avail[i + 2]
             used_pids.update([a["id"], b["id"], c["id"]])
-            avg_elo = round((a["elo_1v1"] + b["elo_1v1"] + c["elo_1v1"]) / 3.0)
+            avg_ovr = (int(a["overall"]) + int(b["overall"]) + int(c["overall"])) / 3.0
+            avg_elo = max(1180, min(2345, round(1025.0 + avg_ovr * 13.4 + rng.uniform(-25.0, 25.0))))
             avg_pr = round((float(a["pr_score_1v1"] or 0) + float(b["pr_score_1v1"] or 0) + float(c["pr_score_1v1"] or 0)) / 3.0, 1)
-            w = rng.randint(18, 85)
-            l = rng.randint(6, 45)
+            w = rng.randint(14, 65)
+            l = rng.randint(6, 40)
             trio_tuples.append(
                 (
                     career_id, a["id"], b["id"], c["id"],
                     f"{org['tag']} Trio ({a['name']}, {b['name']}, {c['name']})",
                     a["region"], rng.randint(76, 95),
-                    avg_elo, avg_elo + rng.randint(0, 35),
+                    avg_elo, min(2385, avg_elo + rng.randint(0, 28)),
                     10, 1, w, l, avg_pr, 1, 1, career["week"],
                 )
             )
@@ -162,16 +163,17 @@ def seed_npc_trios_for_career(
         for i in range(0, min(126, len(avail) - 2), 3):
             a, b, c = avail[i], avail[i + 1], avail[i + 2]
             used_pids.update([a["id"], b["id"], c["id"]])
-            avg_elo = round((a["elo_1v1"] + b["elo_1v1"] + c["elo_1v1"]) / 3.0)
+            avg_ovr = (int(a["overall"]) + int(b["overall"]) + int(c["overall"])) / 3.0
+            avg_elo = max(1150, min(2320, round(1015.0 + avg_ovr * 13.2 + rng.uniform(-30.0, 30.0))))
             avg_pr = round((float(a["pr_score_1v1"] or 0) + float(b["pr_score_1v1"] or 0) + float(c["pr_score_1v1"] or 0)) / 3.0, 1)
-            w = rng.randint(8, 55)
-            l = rng.randint(6, 45)
+            w = rng.randint(8, 45)
+            l = rng.randint(6, 38)
             trio_tuples.append(
                 (
                     career_id, a["id"], b["id"], c["id"],
                     f"{a['name']} / {b['name']} / {c['name']}",
                     reg, rng.randint(56, 84),
-                    avg_elo, avg_elo + rng.randint(0, 25),
+                    avg_elo, min(2360, avg_elo + rng.randint(0, 22)),
                     10, 1, w, l, avg_pr, 1, 1, career["week"],
                 )
             )
@@ -438,6 +440,18 @@ def form_user_trio(
     if not p1 or not p2:
         raise ValueError("Um ou ambos os parceiros não foram encontrados.")
 
+    from app.engine.season import assert_same_active_server, effective_player_region
+    for t_chk in (p1, p2):
+        try:
+            assert_same_active_server(career, t_chk)
+        except ValueError as srv_exc:
+            return {
+                "accepted": False,
+                "same_server_blocked": True,
+                "target_region": effective_player_region(t_chk),
+                "reason": str(srv_exc),
+            }
+
     friend_ids = {
         r[0] for r in conn.execute("SELECT player_id FROM friends WHERE career_id = ?", (career_id,)).fetchall()
     }
@@ -593,7 +607,7 @@ def train_trio_comp_session(conn: sqlite3.Connection, career_id: int) -> dict:
     u_leg = l1 if trio["player1_id"] == uid else (l2 if trio["player2_id"] == uid else l3)
     chem_gain = random.randint(4, 7)
     conn.execute("UPDATE trios SET chemistry = MIN(100, chemistry + ?) WHERE id = ?", (chem_gain, trio["id"]))
-    stat_res = award_player_stat_xp(conn, uid, {"teamplay": 26.0, "neutral": 14.0})
+    stat_res = award_player_stat_xp(conn, uid, {"teamplay": 12.0, "neutral": 6.0})
     leg_xp = award_legend_xp(conn, career_id, uid, u_leg, xp_gain=55, count_game=False, won=False)
     conn.execute("UPDATE careers SET energy = MAX(5, energy - 15), training_done_this_week = 1 WHERE id = ?", (career_id,))
     new_chem = min(100, int(trio["chemistry"]) + chem_gain)

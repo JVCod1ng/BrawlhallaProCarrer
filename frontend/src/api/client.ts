@@ -165,6 +165,7 @@ export const api = {
       tier?: string;
       search?: string;
       retired_only?: boolean;
+      newgen_only?: boolean;
       sort_by?: string;
       sort_by_2v2?: string;
       page?: number;
@@ -176,6 +177,7 @@ export const api = {
     if (params.tier) sp.set("tier", params.tier);
     if (params.search) sp.set("search", params.search);
     if (params.retired_only) sp.set("retired_only", "true");
+    if (params.newgen_only) sp.set("newgen_only", "true");
     if (params.sort_by) sp.set("sort_by", params.sort_by);
     if (params.sort_by_2v2) sp.set("sort_by_2v2", params.sort_by_2v2);
     if (params.page) sp.set("page", String(params.page));
@@ -192,6 +194,12 @@ export const api = {
       user_duo_status: UserDuoStatus | null;
     }>(`/api/careers/${cid}/rankings?${sp.toString()}`);
   },
+  getHallOfFame: (cid: number, category?: string) => {
+    const qs = category && category !== "ALL" ? `?category=${encodeURIComponent(category)}` : "";
+    return req<any>(`/api/careers/${cid}/hall-of-fame${qs}`);
+  },
+  getRivalries: (cid: number, onlyOfficial = false) =>
+    req<any>(`/api/careers/${cid}/rivalries?only_official=${onlyOfficial ? "true" : "false"}`),
   getOrgsRanking: (cid: number, params: { region?: string; search?: string } = {}) => {
     const sp = new URLSearchParams();
     if (params.region) sp.set("region", params.region);
@@ -562,6 +570,61 @@ export const api = {
       sample_reply: string | null;
       error: string | null;
     }>("/api/ai/gemini-test", { method: "POST", body: JSON.stringify(payload || {}) }),
+
+  // Semi-Annual Top 20 HLTV Awards (Ceremonies + Live Semester Race)
+  getSeasonAwards: (cid: number, splitKey?: string) => {
+    const qs = splitKey ? `?split_key=${encodeURIComponent(splitKey)}` : "";
+    return req<any>(`/api/careers/${cid}/awards${qs}`);
+  },
+
+  // Survival Crew Battle 3v3 Lineup Order
+  setCrewOrder: (cid: number, sid: number, player_ids: number[]) =>
+    req<{ ok: boolean; crew_state: any }>(`/api/careers/${cid}/series/${sid}/crew-order`, {
+      method: "POST",
+      body: JSON.stringify({ player_ids }),
+    }),
+
+  // Post-Tournament Stage Press Conferences & Trash Talk
+  getPendingPressConference: (cid: number) =>
+    req<{ press_conference: any }>(`/api/careers/${cid}/press-conferences/pending`),
+  answerPressConference: (cid: number, pc_id: number, style: "humble" | "confident" | "trashtalk") =>
+    req<any>(`/api/careers/${cid}/press-conferences/${pc_id}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ style }),
+    }),
+
+  // Content Creation Hub (YouTube, Twitch, Discord, Upgrades)
+  getCreatorDashboard: (cid: number) => req<any>(`/api/careers/${cid}/creator`),
+  renameCreatorChannel: (cid: number, channel_name: string) =>
+    req<{ ok: boolean; channel_name: string }>(`/api/careers/${cid}/creator/channel-name`, {
+      method: "POST",
+      body: JSON.stringify({ channel_name }),
+    }),
+  publishYoutubeVideo: (cid: number, content_type: string, custom_title?: string) =>
+    req<any>(`/api/careers/${cid}/creator/video`, {
+      method: "POST",
+      body: JSON.stringify({ content_type, custom_title: custom_title || undefined }),
+    }),
+  runTwitchStream: (cid: number, stream_type: string, custom_title?: string) =>
+    req<any>(`/api/careers/${cid}/creator/stream`, {
+      method: "POST",
+      body: JSON.stringify({ stream_type, custom_title: custom_title || undefined }),
+    }),
+  createOrUpgradeDiscord: (cid: number, discord_name?: string) =>
+    req<any>(`/api/careers/${cid}/creator/discord`, {
+      method: "POST",
+      body: JSON.stringify({ discord_name: discord_name || undefined }),
+    }),
+  runDiscordEvent: (cid: number, event_type: string) =>
+    req<any>(`/api/careers/${cid}/creator/discord/event`, {
+      method: "POST",
+      body: JSON.stringify({ event_type }),
+    }),
+  buyCreatorUpgrade: (cid: number, upgrade_key: string) =>
+    req<any>(`/api/careers/${cid}/creator/upgrade`, {
+      method: "POST",
+      body: JSON.stringify({ upgrade_key }),
+    }),
 
   // Official Brawlhalla Public API Database Sync & Save-Safe GitHub Auto-Updater
   getDatabaseStatus: () => req<any>("/api/database/status"),

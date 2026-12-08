@@ -16,6 +16,7 @@ from app.data.maps import TOURNAMENT_MAPS_1V1, TOURNAMENT_MAPS_2V2
 from app.db.database import get_conn
 from app.engine.brackets import (
     auto_simulate_cpu_series,
+    bcx_day_phase_limit,
     compute_series_phase,
     format_placement_label,
     record_game_and_advance,
@@ -702,10 +703,27 @@ def get_tournament_bracket(
     t_dict["bracket_size"] = bracket_size
     t_dict["total_players_count"] = bracket_size * 3 if t["mode"] == "3v3" else (bracket_size * 2 if t["mode"] == "2v2" else bracket_size)
 
-    user_has_active_match = bool(user_entry and user_entry.get("active_series_id"))
+    bcx_limit = bcx_day_phase_limit(t)
+    bcx_unlock_date = t["bcx_unlock_date"] if "bcx_unlock_date" in t.keys() else None
+    bcx_finals_locked = bool(bcx_limit is not None and t["status"] != "completed")
+    if user_active_series_card and bcx_limit is not None and user_entry:
+        u_pseq = user_entry.get("current_phase_seq") or 0
+        if u_pseq > bcx_limit:
+            user_active_series_card["bcx_locked"] = True
+            user_active_series_card["bcx_unlock_date"] = bcx_unlock_date
+
+    user_has_active_match = bool(
+        user_entry
+        and user_entry.get("active_series_id")
+        and not (user_active_series_card and user_active_series_card.get("bcx_locked"))
+    )
     user_eliminated = bool(user_entry and user_entry.get("final_placement") and t["status"] != "completed")
     active_phase_obj = next((p for p in phases_timeline if p["phase_seq"] == active_phase_seq), None)
-    can_advance_phase = bool(t["status"] != "completed" and not user_has_active_match)
+    can_advance_phase = bool(
+        t["status"] != "completed"
+        and not user_has_active_match
+        and not (bcx_limit is not None and (active_phase_seq or 999) > bcx_limit)
+    )
 
     phase_progress = {
         "current_phase": active_phase_seq or 1,
@@ -717,6 +735,8 @@ def get_tournament_bracket(
         "progress_pct": 100 if t["status"] == "completed" else min(99, round((completed_series_cnt / max(1, total_series_cnt)) * 100)),
         "can_advance_phase": can_advance_phase,
         "user_eliminated": user_eliminated,
+        "bcx_finals_locked": bcx_finals_locked,
+        "bcx_unlock_date": bcx_unlock_date,
     }
 
     return {
@@ -1300,10 +1320,10 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
             suggested_map = (
                 map_strike["picked_map"]
                 if (map_strike and map_strike.get("picked_map"))
-                else maps[(series_id + next_game_num) % len(maps)]
+                else TOURNAMENT_MAPS_1V1[(series_id + next_game_num) % len(TOURNAMENT_MAPS_1V1)]
             )
-            mode_label = "3v3 Crew Battle (Crew Stock MD5)"
-            rules_label = "3v3 Crew Battle • 3 Stocks/Player (9 Stocks/Crew) • MD5 • Gadgets: OFF"
+            mode_label = "3v3 Crew Battle — Modo Sobrevivência (3× 1v1)"
+            rules_label = "Modo Sobrevivência • 3 Stocks/Player (9/Crew) • Vencedor mantém os stocks restantes e enfrenta o próximo!"
         else:
             suggested_map = (
                 map_strike["picked_map"]
@@ -1358,13 +1378,16 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
                 SELECT p1_a_id, p1_b_id, p2_a_id, p2_b_id, winner_side
                 FROM series
                 WHERE career_id = ? AND status = 'completed' AND mode = ?
-                  AND ((p1_a_id = ? OR p1_b_id = ?) OR (p2_a_id = ? OR p2_b_id = ?))
-                  AND ((p1_a_id = ? OR p1_b_id = ?) OR (p2_a_id = ? OR p2_b_id = ?))
+                  AND tournament_id IS NOT NULL
+                  AND (
+                    ((p1_a_id = ? OR p1_b_id = ?) AND (p2_a_id = ? OR p2_b_id = ?))
+                    OR ((p2_a_id = ? OR p2_b_id = ?) AND (p1_a_id = ? OR p1_b_id = ?))
+                  )
                 """,
                 (
                     career_id, s["mode"],
-                    user_id, user_id, user_id, user_id,
-                    opp_primary_id, opp_primary_id, opp_primary_id, opp_primary_id,
+                    user_id, user_id, opp_primary_id, opp_primary_id,
+                    user_id, user_id, opp_primary_id, opp_primary_id,
                 ),
             ).fetchall()
             for r in past:
@@ -1373,6 +1396,17 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
                     h2h["user_wins"] += 1
                 else:
                     h2h["opp_wins"] += 1
+
+        rivalry_info = None
+        if opp_primary_id and s["tournament_id"]:
+            from app.engine.longevity import get_rivalry_info
+            rivalry_info = get_rivalry_info(conn, career_id, int(opp_primary_id), mode=s["mode"])
+
+        is_lan_stage = False
+        if s["tournament_id"]:
+            tt_r = conn.execute("SELECT tier FROM tournaments WHERE id = ?", (s["tournament_id"],)).fetchone()
+            if tt_r and tt_r["tier"] in ("lan", "bcx"):
+                is_lan_stage = True
 
         is_ranked_completed = (s["tournament_id"] is None) and (s["status"] == "completed")
         r_status = (s["rematch_status"] if "rematch_status" in s.keys() else None) or "none"
@@ -1385,10 +1419,14 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
             "is_rematch": bool(s["is_rematch"] if "is_rematch" in s.keys() else 0),
         }
 
+        from app.engine.crew_battle import get_or_init_crew_state
+        crew_state = get_or_init_crew_state(conn, s) if variant == "crew_battle" else None
+
     return {
         "series": dict(s),
         "is_tournament": bool(s["tournament_id"]),
         "map_strike": map_strike,
+        "crew_state": crew_state,
         "user_side": user_side,
         "user_duo_md10": user_duo_md10,
         "rematch": rematch_info,
@@ -1398,6 +1436,8 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
         "series_box_score": series_box_score,
         "post_match_2v2_individual": post_match_2v2_ind,
         "h2h": h2h,
+        "rivalry": rivalry_info,
+        "is_lan_stage": is_lan_stage,
         "room_setup": {
             "mode_label": mode_label,
             "rules": rules_label,
@@ -1411,17 +1451,55 @@ def get_matchday_briefing(career_id: int, series_id: int) -> dict:
     }
 
 
+class CrewOrderRequest(BaseModel):
+    player_ids: list[int]
+
+
+@router.post("/series/{series_id}/crew-order")
+def set_crew_battle_order(career_id: int, series_id: int, req: CrewOrderRequest) -> dict:
+    """Reorders the user's 3 fighters (Starter / Mid / Anchor) before Bout #1 of a Survival Crew Battle."""
+    from app.engine.crew_battle import reorder_crew_lineup
+    with get_conn() as conn:
+        s = conn.execute("SELECT * FROM series WHERE id = ? AND career_id = ?", (series_id, career_id)).fetchone()
+        if not s:
+            raise HTTPException(status_code=404, detail="Série não encontrada")
+        career = conn.execute("SELECT user_player_id FROM careers WHERE id = ?", (career_id,)).fetchone()
+        uid = career["user_player_id"] if career else -1
+        p1c = s["p1_c_id"] if "p1_c_id" in s.keys() else None
+        user_side = 1 if uid in (s["p1_a_id"], s["p1_b_id"], p1c) else 2
+        try:
+            st = reorder_crew_lineup(conn, series_id, user_side, req.player_ids)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "crew_state": st}
+
+
 @router.post("/series/{series_id}/simulate-game")
 def simulate_one_game(career_id: int, series_id: int) -> dict:
+    from app.engine.brackets import bcx_day_phase_limit, compute_series_phase
+    from app.engine.crew_battle import is_crew_battle_series, simulate_crew_bout
     with get_conn() as conn:
         s = conn.execute("SELECT * FROM series WHERE id = ? AND career_id = ?", (series_id, career_id)).fetchone()
         if not s:
             raise HTTPException(status_code=404, detail="Série não encontrada")
         if s["status"] not in ("ready", "in_progress"):
             raise HTTPException(status_code=400, detail="Série já finalizada ou aguardando definição")
+        if s["tournament_id"]:
+            t_chk = conn.execute("SELECT * FROM tournaments WHERE id = ?", (s["tournament_id"],)).fetchone()
+            lim = bcx_day_phase_limit(t_chk) if t_chk else None
+            if lim is not None and compute_series_phase(t_chk["format"], int(t_chk["bracket_size"] or 16), s["bracket_section"], s["round_num"]) > lim:
+                stage_lbl = "Top 4 (2v2)" if t_chk["mode"] == "2v2" else "Top 8 (1v1)"
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"🏟️ Finais {stage_lbl} da BCX reservadas para o Championship Sunday (Domingo)! Avance o dia para disputar a reta final no palco principal!",
+                )
         career = conn.execute("SELECT energy FROM careers WHERE id = ?", (career_id,)).fetchone()
         gnum = s["score1"] + s["score2"] + 1
-        sim = simulate_single_game(conn, s, gnum, user_energy=career["energy"], rng=random.Random())
+        sim = (
+            simulate_crew_bout(conn, s, user_energy=career["energy"], rng=random.Random())
+            if is_crew_battle_series(conn, s)
+            else simulate_single_game(conn, s, gnum, user_energy=career["energy"], rng=random.Random())
+        )
         res = record_game_and_advance(
             conn=conn,
             series_id=series_id,
@@ -1452,10 +1530,20 @@ def simulate_one_game(career_id: int, series_id: int) -> dict:
 
 @router.post("/series/{series_id}/simulate-all")
 def simulate_full_series(career_id: int, series_id: int) -> dict:
+    from app.engine.brackets import bcx_day_phase_limit, compute_series_phase
     with get_conn() as conn:
         s = conn.execute("SELECT * FROM series WHERE id = ? AND career_id = ?", (series_id, career_id)).fetchone()
         if not s:
             raise HTTPException(status_code=404, detail="Série não encontrada")
+        if s["tournament_id"]:
+            t_chk = conn.execute("SELECT * FROM tournaments WHERE id = ?", (s["tournament_id"],)).fetchone()
+            lim = bcx_day_phase_limit(t_chk) if t_chk else None
+            if lim is not None and compute_series_phase(t_chk["format"], int(t_chk["bracket_size"] or 16), s["bracket_section"], s["round_num"]) > lim:
+                stage_lbl = "Top 4 (2v2)" if t_chk["mode"] == "2v2" else "Top 8 (1v1)"
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"🏟️ Finais {stage_lbl} da BCX reservadas para o Championship Sunday (Domingo)! Avance o dia para disputar as Finais!",
+                )
         career = conn.execute("SELECT energy FROM careers WHERE id = ?", (career_id,)).fetchone()
         res = simulate_series_remaining(conn, series_id, user_energy=career["energy"])
         conn.execute("UPDATE series SET map_strike_json = NULL WHERE id = ?", (series_id,))
@@ -1466,10 +1554,20 @@ def simulate_full_series(career_id: int, series_id: int) -> dict:
 
 @router.post("/series/{series_id}/record-game")
 def record_played_game(career_id: int, series_id: int, req: RecordGameRequest) -> dict:
+    from app.engine.brackets import bcx_day_phase_limit, compute_series_phase
     with get_conn() as conn:
         s = conn.execute("SELECT * FROM series WHERE id = ? AND career_id = ?", (series_id, career_id)).fetchone()
         if not s:
             raise HTTPException(status_code=404, detail="Série não encontrada")
+        if s["tournament_id"]:
+            t_chk = conn.execute("SELECT * FROM tournaments WHERE id = ?", (s["tournament_id"],)).fetchone()
+            lim = bcx_day_phase_limit(t_chk) if t_chk else None
+            if lim is not None and compute_series_phase(t_chk["format"], int(t_chk["bracket_size"] or 16), s["bracket_section"], s["round_num"]) > lim:
+                stage_lbl = "Top 4 (2v2)" if t_chk["mode"] == "2v2" else "Top 8 (1v1)"
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"🏟️ Finais {stage_lbl} da BCX reservadas para o Championship Sunday (Domingo)! Avance o dia para disputar as Finais!",
+                )
 
         # Synthesize per-player box score stats when user reports manual DMG / KOs so Series Box Score populates!
         manual_player_stats = None

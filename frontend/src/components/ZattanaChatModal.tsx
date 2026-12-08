@@ -95,9 +95,10 @@ export function ZattanaChatModal({
     load();
   }, [careerId, characterKey]);
 
+  const lastMsgId = rel?.messages?.length ? rel.messages[rel.messages.length - 1]?.id : null;
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [rel?.messages?.length]);
+  }, [rel?.messages?.length, lastMsgId]);
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
@@ -472,6 +473,11 @@ export function ZattanaChatModal({
         <div className="flex-1 overflow-y-auto p-4 space-y-3 min-h-[260px]">
           {loading ? (
             <div className="py-12 text-center text-xs text-[#9cb5cc]">Carregando conversa...</div>
+          ) : (rel?.messages || []).length === 0 ? (
+            <div className="text-center text-xs text-[#9b8ec2] py-10 px-4">
+              Chat conectado! Envie a primeira mensagem abaixo para começar a conversar com{" "}
+              <strong className="text-white">{charName}</strong>.
+            </div>
           ) : (
             (rel?.messages || []).map((m: any) => {
               if (m.sender === "system") {

@@ -913,12 +913,11 @@ def unlock_character_duo_potential(
 
     if not was_unlocked:
         c_name = _strip_org_tag(c_row["name"])
-        leg_disp = _character_display_legend(c_row)
         _append_memory(conn, int(rel["id"]), f"[{ev_date}] Formou dupla 2v2 com {user['name']} e despertou Potencial Oculto.")
         conn.execute(
             """
             INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
-            VALUES (?, ?, 'system', ?, 'local', 0, ?, ?)
+            VALUES (?, ?, 'system', ?, 'local', 1, ?, ?)
             """,
             (
                 career_id,
@@ -927,21 +926,6 @@ def unlock_character_duo_potential(
                 ev_date,
                 now,
             ),
-        )
-        npc_msg = (
-            f"Ei... sério que você fechou duo comigo?! 😳✨ Confesso que eu tava esperando por isso. "
-            f"Minha {leg_disp} ainda vai precisar de uns bons jogos e treinos ao teu lado pra encaixar 100%, "
-            f"mas sente só — a cada partida juntos eu já tô sentindo meu jogo subir de nível!"
-            if character_key == ZATTANA_KEY
-            else f"Fechou duo comigo mesmo? 👀🔥 Curti a iniciativa! Meu {leg_disp} já dá trabalho solo, "
-            f"mas com a gente grindando 2v2 juntos e ajustando a sinergia aos poucos, ninguém no BRZ vai segurar nossa comp!"
-        )
-        conn.execute(
-            """
-            INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
-            VALUES (?, ?, 'npc', ?, 'local', 0, ?, ?)
-            """,
-            (career_id, rel["id"], npc_msg, ev_date, now),
         )
         conn.execute(
             """
@@ -1437,13 +1421,15 @@ def maybe_trigger_proactive_messages(
             ]
             fallback_msg = r.choice(pool)
 
-        powered_by = "local"
-        msg = fallback_msg
-        if allow_ai and ai_situation:
-            ai_txt, _ = _generate_proactive_ai_message(conn, career_id, rel, ai_situation)
-            if ai_txt:
-                msg = ai_txt
-                powered_by = "gemini"
+        # STRICT AI-ONLY PROACTIVE GATE: NEVER send automated non-AI / canned template messages!
+        if not allow_ai or not ai_situation:
+            continue
+        ai_txt, _ = _generate_proactive_ai_message(conn, career_id, rel, ai_situation)
+        if not ai_txt:
+            continue
+
+        powered_by = "gemini"
+        msg = ai_txt
 
         conn.execute(
             """
@@ -1574,40 +1560,12 @@ def get_character_relationship_summary(
             SELECT id, sender, content, powered_by, is_read, event_date, created_at
             FROM character_chat_messages
             WHERE relationship_id = ?
-            ORDER BY id ASC LIMIT 80
+            ORDER BY id DESC LIMIT 150
             """,
             (rel["id"],),
         ).fetchall()
     ]
-
-    # Gentle welcome message ONLY the first time the USER opens her chat after activating the protocol
-    if not msgs:
-        now = datetime.now().isoformat(timespec="seconds")
-        u_name = user["name"] if user else "você"
-        leg_disp = _character_display_legend(c_p)
-        greeting = (
-            f"Oii {u_name}! Que legal que você me adicionou! 👀✨ "
-            f"Eu jogo de {leg_disp} aqui na {career['region']} — quando quiser trocar ideia ou puxar uma 2v2 comigo, só mandar mensagem!"
-            if character_key == ZATTANA_KEY
-            else f"Salve {u_name}! 👀 Que surpresa ver você puxando papo por aqui! "
-            f"Tô no grind firme de {leg_disp} na {career['region']} — bora conversar ou marcar uns jogos juntos!"
-        )
-        cur = conn.execute(
-            """
-            INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
-            VALUES (?, ?, 'npc', ?, 'intro', 1, ?, ?)
-            """,
-            (career_id, rel["id"], greeting, today_iso, now),
-        )
-        msgs.append({
-            "id": cur.lastrowid,
-            "sender": "npc",
-            "content": greeting,
-            "powered_by": "intro",
-            "is_read": 1,
-            "event_date": today_iso,
-            "created_at": now,
-        })
+    msgs.reverse()
 
     affinity = int(rel["affinity"] or INITIAL_AFFINITY)
     is_dating = bool(rel["is_dating"])
@@ -2243,11 +2201,6 @@ def perform_character_interaction(
             (career_id, uid, pid, pid, uid),
         )
         conn.execute("UPDATE careers SET morale = 100, energy = MIN(100, energy + 10) WHERE id = ?", (career_id,))
-        fallback_reply = (
-            "Depois de todo esse tempo juntos... eu achei que você nunca ia perguntar!! 😳💖 É CLARO que eu aceito! "
-            "Você conquistou minha confiança de verdade — dentro e fora do Brawlhalla. "
-            "Agora é oficial: tô do seu lado pra tudo nessa carreira e na vida!"
-        )
         fresh_rel = conn.execute("SELECT * FROM character_relationships WHERE id = ?", (rel["id"],)).fetchone()
         ai_txt, _ = _generate_proactive_ai_message(
             conn,
@@ -2255,8 +2208,6 @@ def perform_character_interaction(
             fresh_rel or rel,
             f"{u_name} acabou de te pedir em namoro depois de {days_met} dias construindo afinidade! Você aceitou emocionada e feliz.",
         )
-        reply = ai_txt or fallback_reply
-        pby = "gemini" if ai_txt else "local"
         conn.execute(
             """
             INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
@@ -2264,13 +2215,14 @@ def perform_character_interaction(
             """,
             (career_id, rel["id"], f"💖 VOCÊS ESTÃO NAMORANDO! {c_name} agora é oficialmente sua namorada!", today_iso, now),
         )
-        conn.execute(
-            """
-            INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
-            VALUES (?, ?, 'npc', ?, ?, 1, ?, ?)
-            """,
-            (career_id, rel["id"], reply, pby, today_iso, now),
-        )
+        if ai_txt:
+            conn.execute(
+                """
+                INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
+                VALUES (?, ?, 'npc', ?, 'gemini', 1, ?, ?)
+                """,
+                (career_id, rel["id"], ai_txt, today_iso, now),
+            )
         return {
             "ok": True,
             "action": action,
@@ -2372,8 +2324,7 @@ def perform_character_interaction(
 
     fresh_rel = conn.execute("SELECT * FROM character_relationships WHERE id = ?", (rel["id"],)).fetchone()
     ai_txt, _ = _generate_proactive_ai_message(conn, career_id, fresh_rel or rel, ai_situation)
-    npc_txt = ai_txt or fallback_npc
-    pby = "gemini" if ai_txt else "local"
+    pby = "gemini" if ai_txt else "system"
 
     conn.execute(
         """
@@ -2382,13 +2333,14 @@ def perform_character_interaction(
         """,
         (career_id, rel["id"], sys_txt, today_iso, now),
     )
-    conn.execute(
-        """
-        INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
-        VALUES (?, ?, 'npc', ?, ?, 1, ?, ?)
-        """,
-        (career_id, rel["id"], npc_txt, pby, today_iso, now),
-    )
+    if ai_txt:
+        conn.execute(
+            """
+            INSERT INTO character_chat_messages (career_id, relationship_id, sender, content, powered_by, is_read, event_date, created_at)
+            VALUES (?, ?, 'npc', ?, 'gemini', 1, ?, ?)
+            """,
+            (career_id, rel["id"], ai_txt, today_iso, now),
+        )
 
     return {
         "ok": True,

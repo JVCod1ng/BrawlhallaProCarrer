@@ -27,7 +27,7 @@ SEED_JSON_FILES = [
 ]
 
 README_TEXT = """====================================================================
-  PRO BRAWLHALLA CAREER — VERSAO ALPHA (v0.12.0-alpha)
+  PRO BRAWLHALLA CAREER — VERSAO ALPHA
 ====================================================================
 
 COMO JOGAR:
@@ -44,8 +44,11 @@ COMO JOGAR:
      (Isso acontece apenas porque esta Alpha ainda nao tem certificado
      comercial pago da Microsoft.)
 
-  4. Seu navegador vai abrir automaticamente em http://127.0.0.1:8000
-     (mantenha a janela preta aberta enquanto joga; para sair, feche-a).
+  4. O jogo abre direto em sua propria janela dedicada!
+     - Pressione F11 (ou Alt+Enter) para alternar Tela Cheia.
+     - Para sair com seguranca, basta fechar a janela (X).
+     - Caso precise abrir no navegador tradicional, execute:
+         ProBrawlhallaCareer.exe --browser
 
 LEITOR AUTOMATICO DE REPLAYS:
   - O jogo monitora automaticamente sua pasta padrao de replays:
@@ -56,13 +59,11 @@ LEITOR AUTOMATICO DE REPLAYS:
 COMO ATUALIZAR SEM PERDER SEUS SAVES:
   - Seus saves ficam salvos em: data\\valhalla_career.db
   - Backups automaticos ficam em: data\\backups\\
-  - Na tela inicial ("Atualizacoes & Backup Seguro"), configure o
-    repositorio GitHub (usuario/repositorio) e clique em
+  - Logs de diagnostico ficam em: data\\app.log
+  - Na tela inicial ("Atualizacoes & Backup Seguro"), clique em
     "Verificar Atualizacoes" -> "Atualizar Agora": o atualizador faz
     backup automatico e substitui APENAS o executavel, mantendo seus
     saves 100% intactos!
-  - Se preferir atualizar manualmente com um novo .ZIP, basta copiar
-    sua pasta data\\ antiga para dentro da nova pasta extraida.
 
 Obrigado por testar a Alpha!
 ====================================================================
@@ -114,7 +115,8 @@ def main() -> None:
     BUILD_WORK.mkdir(parents=True, exist_ok=True)
     RELEASE_DIR.mkdir(parents=True, exist_ok=True)
 
-    ico_path = _build_ico(BUILD_WORK / "app_icon.ico")
+    persistent_ico = BACKEND_DIR / "app" / "assets" / "app_icon.ico"
+    ico_path = persistent_ico if persistent_ico.exists() else _build_ico(persistent_ico)
 
     dist_tmp = BUILD_WORK / "dist"
     work_tmp = BUILD_WORK / "work"
@@ -130,24 +132,29 @@ def main() -> None:
         "--onedir",
         "--noconfirm",
         "--clean",
-        "--console",
+        "--windowed",
         f"--name={APP_NAME}",
         f"--distpath={dist_tmp}",
         f"--workpath={work_tmp}",
         f"--specpath={spec_tmp}",
         f"--paths={BACKEND_DIR}",
+        # Native Desktop Window (PyWebView + Edge WebView2 + pythonnet DLLs)
+        "--collect-all=webview",
+        "--collect-all=clr_loader",
+        "--collect-all=pythonnet",
         # Bundled frontend & DB schema
         f"--add-data={FRONTEND_DIST};frontend/dist",
         f"--add-data={BACKEND_DIR / 'app' / 'db' / 'schema.sql'};app/db",
     ]
     if ico_path and ico_path.exists():
         cmd.append(f"--icon={ico_path}")
+        cmd.append(f"--add-data={ico_path};app/assets")
 
     # Bundle ONLY clean seed JSON files (NEVER personal valhalla_career.db!)
     for fname in SEED_JSON_FILES:
         cmd.append(f"--add-data={DATA_DIR / fname};seed_data")
 
-    # Explicit hidden imports for FastAPI / Uvicorn / Watchdog / Httpx
+    # Explicit hidden imports for FastAPI / Uvicorn / Watchdog / Httpx / PyWebView
     hidden_imports = [
         "uvicorn.logging",
         "uvicorn.loops",
@@ -176,10 +183,30 @@ def main() -> None:
         "httpx",
         "httpcore",
         "anyio._backends._asyncio",
+        "webview",
+        "webview.platforms.winforms",
+        "webview.platforms.edgechromium",
+        "clr",
+        "clr_loader",
+        "pythonnet",
+        "cffi",
+        "bottle",
+        "proxy_tools",
         "app.main",
         "app.version",
         "app.updater",
+        "app.data.top_legends",
+        "app.data.ranked_beasts_roster",
         "app.engine.profiles",
+        "app.engine.longevity",
+        "app.engine.awards",
+        "app.engine.crew_battle",
+        "app.engine.press_conference",
+        "app.engine.content_creator",
+        "app.engine.skins",
+        "app.engine.relationships",
+        "app.engine.duo_interactions",
+        "app.engine.trios",
         "app.api.careers",
         "app.api.tournaments",
         "app.api.world",

@@ -15,7 +15,6 @@ import {
   SkipForward,
   Sparkles,
   Swords,
-  Tv,
   UserPlus,
   Users,
   Video,
@@ -50,7 +49,6 @@ const TRAINING_OPTIONS = [
   { id: "mechanics", title: "Treino Mecânico", desc: "XP diário de Neutral, Punish, Edgeguard + Legend XP", energy: "-18 Energia", icon: Dumbbell },
   { id: "scrims_2v2", title: "Scrims de 2v2", desc: "XP de Teamplay/Neutral + Química com Duo", energy: "-16 Energia", icon: Users },
   { id: "vod_review", title: "VOD Review & Lab", desc: "XP de Mental/Clutch e Edgeguard + Moral", energy: "-10 Energia", icon: Video },
-  { id: "stream", title: "Stream & Highlights", desc: "+Fanbase e +Renda Extra diária", energy: "-10 Energia", icon: Tv },
   { id: "rest", title: "Descanso & Reset", desc: "+32 Energia, +8 Moral, +Forma", energy: "Recupera", icon: Sparkles },
 ];
 
@@ -284,6 +282,31 @@ export function DashboardPage({
                           {user.main_legend} Nv.{user.main_legend_level}
                         </span>
                       ) : null}
+                      {user.career_phase === "prime" && (
+                        <span
+                          title="NO PRIME: +1.8 poder em partidas e +20% Fanbase em campeonatos!"
+                          className="rounded px-1.5 py-[1px] text-[10px] font-bold uppercase bg-gradient-to-r from-[#522806] to-[#3d1706] border border-[#f59e0b] text-[#ffd700] shadow-sm"
+                        >
+                          🔥 NO PRIME
+                        </span>
+                      )}
+                      {user.career_phase === "slump" && (
+                        <span
+                          title="EM SLUMP: Descanse no Treino ou troque sua Lenda Principal no Perfil para recuperar a confiança!"
+                          className="rounded px-1.5 py-[1px] text-[10px] font-bold uppercase bg-[#132538] border border-[#60a5fa] text-[#93c5fd]"
+                        >
+                          ❄️ EM SLUMP
+                        </span>
+                      )}
+                      {user.lan_badge && (
+                        <span
+                          title={`Fator LAN (${user.lan_badge.value}/99): ${user.lan_badge.label} — influencia sua performance em LANs e BCX!`}
+                          className="rounded px-1.5 py-[1px] text-[10px] font-num font-bold bg-[#0d1c2b] border border-[#2f5575]"
+                          style={{ color: user.lan_badge.color || "#7ae4e7" }}
+                        >
+                          LAN {user.lan_badge.value}
+                        </span>
+                      )}
                     </div>
                   </div>
                 </button>

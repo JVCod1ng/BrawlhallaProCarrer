@@ -9,11 +9,12 @@ from typing import Optional
 
 from app.data.real_players import elo_to_overall_estimate
 
-# Hidden prodigy profile (real Brawlhalla ID 101304040 -> Potential 91 + accelerated OVR growth)
+# Hidden prodigy profile (real Brawlhalla ID 101304040 -> Wizz, Main Priya, Potential 91 + accelerated OVR growth)
 SECRET_PRODIGY_BH_ID = 101304040
+SECRET_PRODIGY_NAME = "Wizz"
 SECRET_PRODIGY_POTENTIAL = 91
-SECRET_PRODIGY_MAIN_LEGEND = "Scarlet"
-SECRET_PRODIGY_SECONDARY_LEGEND = "Val"
+SECRET_PRODIGY_MAIN_LEGEND = "Priya"
+SECRET_PRODIGY_SECONDARY_LEGEND = "Scarlet"
 
 # Custom player override (real Brawlhalla ID 86845023 -> Kitsune>"<, Potential 84)
 KITSUNE_BH_ID = 86845023

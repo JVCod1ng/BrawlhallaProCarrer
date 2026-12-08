@@ -391,25 +391,45 @@ def apply_series_elo(
                         )
 
                 old_duo_elo = int(duo["elo_2v2"])
-                # Authentic Brawlhalla 2v2 Team ELO math:
-                # Compare OUR TEAM's actual ELO against the OPPONENT's real lobby strength (max of opp team ELO & opp ind ELO)!
-                # So a 1620 Gold/Plat team beating 2400-2800 opponents earns HUGE ELO (+34..+54) and barely loses (-2..-6)!
-                opp_team_ref = max(int(opp_duo["elo_2v2"]) if opp_duo else 1500, round(opp_avg_ind))
-                k_team = k * (1.35 if old_duo_elo < 2050 else (1.15 if old_duo_elo < 2350 else 1.0))
+                # Authentic Brawlhalla 2v2 Team ELO math (v0.17.0):
+                # - Low-ELO teams (<2050) retain strong catch-up vs high-ELO opponents!
+                # - High-ELO teams (>=2350) mirror 1v1 precision (no free +4 floor, no max-ELO inflation, harsher high-ELO losses)
+                #   so 3000-3200 ELO isn't trivially farmable in 2v2!
+                opp_duo_e = int(opp_duo["elo_2v2"]) if opp_duo else 1500
+                if old_duo_elo < 2350:
+                    opp_team_ref = max(opp_duo_e, round(opp_avg_ind))
+                else:
+                    opp_team_ref = round((opp_duo_e + opp_avg_ind) / 2.0)
+
+                if old_duo_elo < 2050:
+                    k_team = k * 1.35
+                elif old_duo_elo < 2350:
+                    k_team = k * 1.05
+                elif old_duo_elo < 2650:
+                    k_team = k * 0.85
+                else:
+                    k_team = k * 0.68
+
                 if won:
                     t_gain, _ = compute_elo_delta(old_duo_elo, opp_team_ref, k_team, dominance)
-                    # Extra catch-up acceleration when a low-ELO team beats much higher-ELO opponents!
                     elo_gap = opp_team_ref - old_duo_elo
-                    if elo_gap >= 300:
+                    if old_duo_elo < 2150 and elo_gap >= 300:
                         t_gain = round(t_gain + min(26, elo_gap / 32.0))
                     if is_ranked_md3_sweep:
                         t_gain = t_gain * 2
-                    t_delta_base = max(4, t_gain)
+                    if old_duo_elo >= 2900 and opp_team_ref <= old_duo_elo:
+                        t_gain = min(t_gain, 5)
+                    elif old_duo_elo >= 2700 and opp_team_ref <= old_duo_elo:
+                        t_gain = min(t_gain, 10)
+                    min_gain = 1 if old_duo_elo >= 2400 else 4
+                    t_delta_base = max(min_gain, t_gain)
                 else:
                     _, t_loss = compute_elo_delta(opp_team_ref, old_duo_elo, k_team, dominance)
                     elo_gap = opp_team_ref - old_duo_elo
-                    if elo_gap >= 350:
+                    if old_duo_elo < 2150 and elo_gap >= 350:
                         t_loss = max(-6, round(t_loss * 0.45))
+                    elif old_duo_elo >= 2500:
+                        t_loss = min(t_loss, -14)
                     t_delta_base = min(-2, t_loss)
 
                 in_md10 = is_user_duo and not duo["md10_completed"]
@@ -497,22 +517,43 @@ def apply_series_elo(
                 same_org_3 = len(orgs) >= 2 and len(set(orgs)) < len(orgs)
                 is_user_trio = any(r["is_user"] for r in side_rows)
                 old_t_elo = int(trio["elo_3v3"])
-                opp_ref = max(int(opp_trio["elo_3v3"]) if opp_trio else 1500, round(opp_avg_3))
-                k_team = k * (1.35 if old_t_elo < 2050 else (1.15 if old_t_elo < 2350 else 1.0))
+                opp_trio_e = int(opp_trio["elo_3v3"]) if opp_trio else 1500
+                # Authentic Brawlhalla 3v3 queue math (v0.17.0):
+                # Because 3v3 is a low-population mode where virtually no squads sit above 2300-2400,
+                # wins above 2200 grant EXTREMELY small ELO (+1..+4 at 2200-2299, +1..+2 at 2300-2399, +1 at 2400+),
+                # while losses hurt severely! Low-ELO catch-up below 2000 stays responsive.
+                if old_t_elo < 2050:
+                    opp_ref = max(opp_trio_e, round(opp_avg_3))
+                    k_team = k * 1.30
+                else:
+                    opp_ref = round((opp_trio_e + opp_avg_3) / 2.0)
+                    k_team = k * (0.90 if old_t_elo < 2200 else 0.72)
 
                 if won:
                     t_gain, _ = compute_elo_delta(old_t_elo, opp_ref, k_team, dominance)
                     elo_gap = opp_ref - old_t_elo
-                    if elo_gap >= 300:
-                        t_gain = round(t_gain + min(26, elo_gap / 32.0))
-                    if is_ranked_md3_sweep:
+                    if old_t_elo < 2000 and elo_gap >= 300:
+                        t_gain = round(t_gain + min(24, elo_gap / 34.0))
+                    if is_ranked_md3_sweep and old_t_elo < 2200:
                         t_gain = t_gain * 2
-                    t_delta_base = max(4, t_gain)
+
+                    if old_t_elo >= 2400:
+                        t_delta_base = 1
+                    elif old_t_elo >= 2300:
+                        t_delta_base = max(1, min(2, round(t_gain * 0.16)))
+                    elif old_t_elo >= 2200:
+                        t_delta_base = max(1, min(4, round(t_gain * 0.30)))
+                    elif old_t_elo >= 2050:
+                        t_delta_base = max(2, min(10, round(t_gain * 0.65)))
+                    else:
+                        t_delta_base = max(4, t_gain)
                 else:
                     _, t_loss = compute_elo_delta(opp_ref, old_t_elo, k_team, dominance)
                     elo_gap = opp_ref - old_t_elo
-                    if elo_gap >= 350:
+                    if old_t_elo < 2000 and elo_gap >= 350:
                         t_loss = max(-6, round(t_loss * 0.45))
+                    elif old_t_elo >= 2200:
+                        t_loss = min(-18, round(t_loss * 1.25))
                     t_delta_base = min(-2, t_loss)
 
                 in_md10 = is_user_trio and not trio["md10_completed"]

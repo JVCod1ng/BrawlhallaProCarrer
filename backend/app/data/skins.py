@@ -13,7 +13,7 @@ class SkinInfo:
     skin_id: str
     name: str
     legend_name: str
-    category: str  # 'crossover' | 'battle_pass' | 'mythic'
+    category: str  # 'metadev' | 'crossover' | 'battle_pass' | 'mythic'
     origin: str
     price: int
     portrait_file: str
@@ -25,6 +25,19 @@ class SkinInfo:
 
 
 SKINS_CATALOG: list[SkinInfo] = [
+    # All 12 Official Brawlhalla Metadev Skins (BCX 2015–2026)
+    SkinInfo('metadev_orion', 'Metadev Orion', 'Orion', 'metadev', 'Metadev • BCX 2015', 28000, 'metadev_orion.svg'),
+    SkinInfo('metadev_brynn', 'Metadev Brynn', 'Brynn', 'metadev', 'Metadev • BCX 2016', 28000, 'metadev_brynn.svg'),
+    SkinInfo('metadev_ember', 'Metadev Ember', 'Ember', 'metadev', 'Metadev • BCX 2017', 28000, 'metadev_ember.svg'),
+    SkinInfo('metadev_bodvar', 'Metadev Bödvar', 'Bödvar', 'metadev', 'Metadev • BCX 2018', 28000, 'metadev_bodvar.svg'),
+    SkinInfo('metadev_asuri', 'Metadev Asuri', 'Asuri', 'metadev', 'Metadev • BCX 2019', 28000, 'metadev_asuri.svg'),
+    SkinInfo('metadev_fait', 'Metadev Fait', 'Fait', 'metadev', 'Metadev • BCX 2020', 28000, 'metadev_fait.svg'),
+    SkinInfo('metadev_barraza', 'Metadev Barraza', 'Barraza', 'metadev', 'Metadev • BCX 2021', 28000, 'metadev_barraza.svg'),
+    SkinInfo('metadev_teros', 'Metadev Teros', 'Teros', 'metadev', 'Metadev • BCX 2022', 28000, 'metadev_teros.svg'),
+    SkinInfo('metadev_val', 'Metadev Val', 'Val', 'metadev', 'Metadev • BCX 2023', 28000, 'metadev_val.svg'),
+    SkinInfo('metadev_nix', 'Metadev Nix', 'Nix', 'metadev', 'Metadev • BCX 2024', 28000, 'metadev_nix.svg'),
+    SkinInfo('metadev_jaeyun', 'Metadev Jaeyun', 'Jaeyun', 'metadev', 'Metadev • BCX 2025', 28000, 'metadev_jaeyun.svg'),
+    SkinInfo('metadev_kor', 'Metadev Kor', 'Kor', 'metadev', 'Metadev • BCX 2026', 28000, 'metadev_kor.svg'),
     SkinInfo('ascended_wushang', 'Ascended Wu Shang', 'Wu Shang', 'mythic', 'Mítica Ascended (Loja)', 32000, 'ascended_wushang.svg'),
     SkinInfo('ascended_mordex', 'Ascended Mordex', 'Mordex', 'mythic', 'Mítica Ascended (Loja)', 35000, 'ascended_mordex.svg'),
     SkinInfo('ascended_nix', 'Ascended Nix', 'Nix', 'mythic', 'Mítica Ascended (Loja)', 34000, 'ascended_nix.svg'),

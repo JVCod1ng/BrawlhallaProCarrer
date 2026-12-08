@@ -94,7 +94,7 @@ def list_skins_store(
     leg_filter = normalize_legend(legend).lower() if (legend and legend.strip()) else ""
 
     items = []
-    counts_by_cat = {"all": 0, "crossover": 0, "battle_pass": 0, "mythic": 0}
+    counts_by_cat = {"all": 0, "metadev": 0, "crossover": 0, "battle_pass": 0, "mythic": 0}
     unlocked_total = 0
 
     for skin in SKINS_CATALOG:
@@ -134,7 +134,7 @@ def list_skins_store(
         })
 
     # Prioritize: equipped > owned > unlocked (and main legend first) > highest legend level > alphabetical
-    cat_order = {"mythic": 0, "crossover": 1, "battle_pass": 2}
+    cat_order = {"metadev": 0, "mythic": 1, "crossover": 2, "battle_pass": 3}
     items.sort(
         key=lambda x: (
             0 if x["is_equipped"] else (1 if x["is_owned"] else (2 if x["is_unlocked"] else 3)),
@@ -223,7 +223,12 @@ def buy_skin(conn: sqlite3.Connection, career_id: int, skin_id: str) -> dict:
         conn.execute("UPDATE players SET equipped_skin_id = ? WHERE id = ?", (skin.skin_id, uid))
         equipped_now = True
 
-    cat_label = {"crossover": "Crossover", "battle_pass": "Skin Lendária de Passe", "mythic": "Skin Mítica"}.get(skin.category, "Skin")
+    cat_label = {
+        "metadev": "Skin Metadev Exclusiva",
+        "crossover": "Crossover",
+        "battle_pass": "Skin Lendária de Passe",
+        "mythic": "Skin Mítica",
+    }.get(skin.category, "Skin")
     return {
         "ok": True,
         "skin_id": skin.skin_id,

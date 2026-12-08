@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Check,
   CheckCircle2,
   Dices,
@@ -411,16 +413,39 @@ export function MatchdayPage({
     }
   }
 
+  async function handleSwapCrewOrder(side: 1 | 2, idxA: number, idxB: number) {
+    if (!brief?.crew_state) return;
+    const list = side === 1 ? [...brief.crew_state.side1] : [...brief.crew_state.side2];
+    if (idxA < 0 || idxB < 0 || idxA >= list.length || idxB >= list.length) return;
+    const tmp = list[idxA];
+    list[idxA] = list[idxB];
+    list[idxB] = tmp;
+    setBusy(true);
+    try {
+      await api.setCrewOrder(
+        careerId,
+        seriesId,
+        list.map((f) => f.player_id)
+      );
+      onNotify("Ordem da equipe atualizada para o Crew Battle!");
+      await loadBriefing();
+    } catch (err: any) {
+      onNotify(err.message || "Falha ao reordenar equipe", "err");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (loading || !brief) {
     return <div className="p-10 text-center text-[#8fa9c2]">Preparando arena...</div>;
   }
 
-  const { series, is_tournament, map_strike, side1, side2, games, h2h, room_setup, user_duo_md10, rematch } = brief;
+  const { series, is_tournament, map_strike, crew_state, side1, side2, games, h2h, room_setup, user_duo_md10, rematch } = brief;
   const isCompleted = series.status === "completed";
   const isKungFoot = room_setup.game_mode_variant === "kung_foot";
   const isBrawlball = room_setup.game_mode_variant === "brawlball";
   const isTriples = room_setup.game_mode_variant === "triples";
-  const isCrewBattle = room_setup.game_mode_variant === "crew_battle";
+  const isCrewBattle = room_setup.game_mode_variant === "crew_battle" || Boolean(crew_state);
   const legalMaps = isKungFoot
     ? ["Kung Foot Arena"]
     : isBrawlball
@@ -487,7 +512,7 @@ export function MatchdayPage({
             )}
             {isCrewBattle && (
               <span className="rounded bg-[#2a1d47] border border-[#a855f7] px-2 py-0.5 text-[10px] text-[#d8b4fe] uppercase">
-                Crew Battle • MD5
+                Crew Battle • Sobrevivência (3× 1v1)
               </span>
             )}
             <span className="text-sm text-white uppercase brawl-shadow-sm">
@@ -497,7 +522,47 @@ export function MatchdayPage({
             <span className="text-sm text-[#ffd700] uppercase brawl-shadow-sm">
               {series.round_label} (MD{series.best_of})
             </span>
+            {brief.is_lan_stage && (
+              <span className="rounded-full bg-gradient-to-r from-[#3a2505] to-[#261a08] border border-[#f59e0b] px-2.5 py-0.5 text-[10px] text-[#ffd700] uppercase font-bold">
+                🏟️ Palco Presencial • Fator LAN Ativo
+              </span>
+            )}
           </div>
+
+          {/* Dynamic Rivalry / Head-to-Head Banner */}
+          {brief.rivalry && brief.rivalry.is_official ? (
+            <div className="mb-4 rounded-xl border-2 border-[#f97316] bg-gradient-to-r from-[#3b120e] via-[#2b101d] to-[#1a132b] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-[0_0_24px_rgba(249,115,22,0.28)]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="rounded-lg bg-[#f97316] text-[#110a08] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+                  🔥 RIVALIDADE OFICIAL
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-bold text-[#ffd700] uppercase truncate">
+                    {brief.rivalry.rivalry_title || "Clássico do Circuito"}
+                  </div>
+                  <div className="text-[11px] text-[#fed7aa]">
+                    Pressão Clutch Ativa • {brief.rivalry.meetings_total} confrontos ({brief.rivalry.camp_meetings} em Camps) • Bônus de Fãs &amp; Rep ao vencer!
+                  </div>
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#0c141f]/90 border border-[#f97316]/60 px-3 py-1 font-num text-xs text-white shrink-0">
+                H2H: <strong className="text-[#3dd68c]">{brief.rivalry.user_wins}V</strong> –{" "}
+                <strong className="text-[#ff6b81]">{brief.rivalry.opp_wins}D</strong>
+              </div>
+            </div>
+          ) : brief.rivalry && brief.rivalry.meetings_total >= 2 ? (
+            <div className="mb-4 rounded-lg border border-[#325475] bg-[#0e1e2e]/90 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="text-[#b4c8db]">
+                ⚔️ Histórico contra este adversário:{" "}
+                <strong className="text-white font-num">{brief.rivalry.meetings_total} confrontos</strong>{" "}
+                ({brief.rivalry.camp_meetings} em campeonatos)
+              </span>
+              <span className="font-num text-[#7ae4e7]">
+                H2H: <strong className="text-[#3dd68c]">{brief.rivalry.user_wins}V</strong> –{" "}
+                <strong className="text-[#ff6b81]">{brief.rivalry.opp_wins}D</strong>
+              </span>
+            </div>
+          ) : null}
 
           <div className="grid grid-cols-1 md:grid-cols-11 items-center gap-4">
             {/* Side 1 Card (Blue accent) */}
@@ -712,6 +777,231 @@ export function MatchdayPage({
           </div>
         </div>
       </div>
+
+      {/* 3v3 CREW BATTLE — MODO SOBREVIVÊNCIA (3× 1v1 em sequência mantendo stocks!) */}
+      {crew_state && (
+        <div className="rounded-2xl border-2 border-[#a855f7] bg-gradient-to-br from-[#1d1130] via-[#121c2c] to-[#1a1026] p-5 shadow-[0_0_32px_rgba(168,85,247,0.22)] space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#3a2657] pb-3">
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="rounded bg-[#a855f7] text-[#11081f] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider">
+                  ⚔️ CREW BATTLE 3v3 • MODO SOBREVIVÊNCIA
+                </span>
+                <span className="rounded bg-[#261642] border border-[#c084fc]/50 px-2 py-0.5 text-[10px] font-num font-bold text-[#e9d5ff]">
+                  {isCompleted ? "ENCERRADO" : `DUELO 1v1 #${crew_state.bout_number}`}
+                </span>
+              </div>
+              <p className="text-xs text-[#cbb8e6] mt-1">
+                3 duelos 1v1 em sequência! O vencedor permanece no palco mantendo exatamente seus stocks restantes contra o próximo adversário.
+              </p>
+            </div>
+            <div className="flex items-center gap-3 font-num text-xs">
+              <div className="rounded-lg bg-[#0d1d30] border border-[#38b6ff]/60 px-3 py-1.5 text-center">
+                <div className="text-[9px] uppercase text-[#7ae4e7]">Stocks Azul</div>
+                <div className="text-base font-bold text-white">{crew_state.stocks_total_1}/9</div>
+              </div>
+              <div className="rounded-lg bg-[#29131a] border border-[#e5484d]/60 px-3 py-1.5 text-center">
+                <div className="text-[9px] uppercase text-[#fda4af]">Stocks Vermelho</div>
+                <div className="text-base font-bold text-white">{crew_state.stocks_total_2}/9</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Active 1v1 Confrontation Spotlight */}
+          {!isCompleted &&
+            crew_state.side1[crew_state.active_idx1] &&
+            crew_state.side2[crew_state.active_idx2] && (
+              <div className="rounded-xl border-2 border-[#f5b935]/80 bg-[#151220]/95 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <LegendAvatar
+                    src={crew_state.side1[crew_state.active_idx1].portrait || undefined}
+                    name={crew_state.side1[crew_state.active_idx1].legend}
+                    size="sm"
+                    borderColor="#38b6ff"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase text-[#7ae4e7] font-bold">NO PALCO AGORA (1v1)</div>
+                    <div className="text-sm font-bold text-white truncate">
+                      {crew_state.side1[crew_state.active_idx1].tagged_name || crew_state.side1[crew_state.active_idx1].name}
+                    </div>
+                    <div className="text-[11px] font-num text-[#ffd700]">
+                      {"❤️".repeat(crew_state.side1[crew_state.active_idx1].stocks)}{" "}
+                      ({crew_state.side1[crew_state.active_idx1].stocks} stock{crew_state.side1[crew_state.active_idx1].stocks > 1 ? "s" : ""})
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-center px-3">
+                  <div className="text-xs font-extrabold text-[#ffd700] uppercase">DUELO #{crew_state.bout_number}</div>
+                  <div className="text-[10px] text-[#9cb5cc] uppercase">1v1 Sobrevivência</div>
+                </div>
+
+                <div className="flex items-center gap-2.5 min-w-0 text-right">
+                  <div className="min-w-0">
+                    <div className="text-[10px] uppercase text-[#fda4af] font-bold">DESAFIANTE (1v1)</div>
+                    <div className="text-sm font-bold text-white truncate">
+                      {crew_state.side2[crew_state.active_idx2].tagged_name || crew_state.side2[crew_state.active_idx2].name}
+                    </div>
+                    <div className="text-[11px] font-num text-[#ffd700]">
+                      {"❤️".repeat(crew_state.side2[crew_state.active_idx2].stocks)}{" "}
+                      ({crew_state.side2[crew_state.active_idx2].stocks} stock{crew_state.side2[crew_state.active_idx2].stocks > 1 ? "s" : ""})
+                    </div>
+                  </div>
+                  <LegendAvatar
+                    src={crew_state.side2[crew_state.active_idx2].portrait || undefined}
+                    name={crew_state.side2[crew_state.active_idx2].legend}
+                    size="sm"
+                    borderColor="#e5484d"
+                  />
+                </div>
+              </div>
+            )}
+
+          {/* Two-Side 3-Fighter Survival Lineups */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {([1, 2] as const).map((sideNum) => {
+              const roster = sideNum === 1 ? crew_state.side1 : crew_state.side2;
+              const activeIdx = sideNum === 1 ? crew_state.active_idx1 : crew_state.active_idx2;
+              const isUserCrew = brief.user_side === sideNum;
+              const roleLabels = ["#1 Titular", "#2 Segundo", "#3 Âncora"];
+              return (
+                <div
+                  key={sideNum}
+                  className={`rounded-xl border p-3.5 space-y-2.5 ${
+                    sideNum === 1
+                      ? "border-[#2b5278] bg-[#0c1926]/90"
+                      : "border-[#632933] bg-[#1f1016]/90"
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-[11px] uppercase font-bold">
+                    <span className={sideNum === 1 ? "text-[#7ae4e7]" : "text-[#fda4af]"}>
+                      {sideNum === 1 ? "Trio Azul" : "Trio Vermelho"} {isUserCrew ? "• SUA EQUIPE" : ""}
+                    </span>
+                    {isUserCrew && crew_state.can_reorder && !isCompleted && (
+                      <span className="text-[10px] text-[#ffd700] normal-case">
+                        Ajuste a ordem antes do 1º duelo ↑↓
+                      </span>
+                    )}
+                  </div>
+
+                  {roster.map((f, idx) => {
+                    const isFightingNow = !isCompleted && !f.eliminated && idx === activeIdx;
+                    return (
+                      <div
+                        key={f.player_id}
+                        className={`rounded-lg border p-2.5 flex items-center justify-between gap-2 transition ${
+                          f.eliminated
+                            ? "border-[#2a3340] bg-[#0b1017]/70 opacity-50"
+                            : isFightingNow
+                              ? "border-[#ffd700] bg-[#241d10] shadow-[0_0_12px_rgba(255,215,0,0.2)]"
+                              : "border-[#253b52] bg-[#101c2a]"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <LegendAvatar
+                            src={f.portrait || undefined}
+                            name={f.legend}
+                            size="xs"
+                            borderColor={isFightingNow ? "#ffd700" : sideNum === 1 ? "#38b6ff" : "#e5484d"}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-[10px] font-num uppercase text-[#8ba5bf]">{roleLabels[idx] || `#${idx + 1}`}</span>
+                              <span className={`text-xs font-bold truncate ${f.eliminated ? "line-through text-[#8ba5bf]" : "text-white"}`}>
+                                {f.tagged_name || f.name}
+                              </span>
+                              {f.is_user && (
+                                <span className="rounded bg-[#38b6ff] text-[#0b1520] px-1 text-[9px] font-bold">VOCÊ</span>
+                              )}
+                              {isFightingNow && (
+                                <span className="rounded bg-[#ffd700] text-[#111] px-1.5 text-[9px] font-bold uppercase">NO PALCO</span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-[#9cb5cc] font-num">
+                              {f.legend} • OVR {f.overall} {f.kos_earned ? `• ${f.kos_earned} KOs` : ""}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {f.eliminated ? (
+                            <span className="rounded bg-[#3a151b] border border-[#e5484d]/50 px-2 py-0.5 text-[10px] font-bold text-[#ff9aa6]">
+                              💀 KO
+                            </span>
+                          ) : (
+                            <div className="flex items-center gap-0.5" title={`${f.stocks}/3 stocks restantes`}>
+                              {[1, 2, 3].map((st) => (
+                                <span
+                                  key={st}
+                                  className={`w-3.5 h-3.5 rounded-full border text-[9px] flex items-center justify-center ${
+                                    st <= f.stocks
+                                      ? "bg-[#e11d48] border-[#fda4af] text-white"
+                                      : "bg-[#141d29] border-[#2c3f54] text-transparent"
+                                  }`}
+                                >
+                                  ♥
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {isUserCrew && crew_state.can_reorder && !isCompleted && (
+                            <div className="flex flex-col gap-0.5">
+                              <button
+                                type="button"
+                                disabled={busy || idx === 0}
+                                onClick={() => handleSwapCrewOrder(sideNum, idx, idx - 1)}
+                                className="rounded bg-[#1a2e44] hover:bg-[#274463] p-0.5 text-[#7ae4e7] disabled:opacity-25 cursor-pointer"
+                                title="Subir na ordem"
+                              >
+                                <ArrowUp className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy || idx === roster.length - 1}
+                                onClick={() => handleSwapCrewOrder(sideNum, idx, idx + 1)}
+                                className="rounded bg-[#1a2e44] hover:bg-[#274463] p-0.5 text-[#7ae4e7] disabled:opacity-25 cursor-pointer"
+                                title="Descer na ordem"
+                              >
+                                <ArrowDown className="w-3 h-3" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Bout-by-Bout Survival Relay Log */}
+          {crew_state.bouts_log && crew_state.bouts_log.length > 0 && (
+            <div className="pt-2 border-t border-[#3a2657] space-y-1.5">
+              <div className="text-[10px] uppercase tracking-wider text-[#d8b4fe] font-bold">
+                Histórico de Sobrevivência (Duelo a Duelo)
+              </div>
+              <div className="space-y-1">
+                {crew_state.bouts_log.map((b) => (
+                  <div
+                    key={b.bout}
+                    className="rounded-lg bg-[#0d1420]/90 border border-[#2c2542] px-3 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 font-num"
+                  >
+                    <span className="text-[#cbb8e6]">
+                      <strong className="text-[#ffd700]">Duelo #{b.bout}:</strong> {b.p1_name} ({b.p1_start_stocks}❤️) vs{" "}
+                      {b.p2_name} ({b.p2_start_stocks}❤️) • <span className="text-[#8ba5bf]">{b.map_name}</span>
+                    </span>
+                    <span className="text-[#6ee7b7] font-bold">
+                      ✓ {b.winner_name} sobreviveu ({b.winner_stocks_left}❤️) • Eliminou {b.eliminated_name}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* RANKED REMATCH BANNER (AI Challenge OR Player Request) */}
       {isCompleted && !is_tournament && rematch && (

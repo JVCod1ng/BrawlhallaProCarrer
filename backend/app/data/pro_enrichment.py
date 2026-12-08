@@ -66,6 +66,7 @@ BT_TO_APP_REGION: dict[str, str] = {
 KNOWN_ALT_BHID_REMAP: dict[int, int] = {
     17136381: 75425365,  # Legion | M4nji (alt) -> M4nji (IRIS | Manji main)
     38183199: 73962727,  # MAK (alt) -> MAKbh (main)
+    26868453: 120922465,  # Michael Kaiser (alt/main) -> LGN | CaueNinja2807 (canonical BRZ PR account)
 }
 
 # Explicit alt-nick -> canonical bare name keys for non-destructive save cleanup
@@ -83,6 +84,7 @@ KNOWN_ALT_DISPLAY_NICKS: dict[str, tuple[str, str]] = {
     "bbballoonboi": ("BBBalloonBoy", "US-E"),
     "mak": ("MAKbh", "BRZ"),
     "makbh": ("MAKbh", "BRZ"),
+    "michael kaiser": ("LGN | CaueNinja2807", "BRZ"),
 }
 
 _VISIBLE_CHAR_RE = re.compile(
@@ -1041,9 +1043,14 @@ def _repoint_and_delete_player(conn: sqlite3.Connection, drop_id: int, keep_id: 
     """Safely merges a duplicate NPC player row (drop_id) into canonical keeper (keep_id)."""
     if drop_id == keep_id:
         return
-    # Re-point series slots
-    for col in ("p1_a_id", "p1_b_id", "p2_a_id", "p2_b_id"):
-        conn.execute(f"UPDATE series SET {col} = ? WHERE {col} = ?", (keep_id, drop_id))
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+
+    # Re-point series slots (1v1, 2v2 & 3v3)
+    s_cols = {r[1] for r in conn.execute("PRAGMA table_info(series)").fetchall()}
+    for col in ("p1_a_id", "p1_b_id", "p1_c_id", "p2_a_id", "p2_b_id", "p2_c_id"):
+        if col in s_cols:
+            conn.execute(f"UPDATE series SET {col} = ? WHERE {col} = ?", (keep_id, drop_id))
+
     # Re-point tournament_entries & contracts
     conn.execute("UPDATE tournament_entries SET player_id = ? WHERE player_id = ?", (keep_id, drop_id))
     # Avoid duplicate active contracts on keeper
@@ -1054,9 +1061,28 @@ def _repoint_and_delete_player(conn: sqlite3.Connection, drop_id: int, keep_id: 
         conn.execute("DELETE FROM contracts WHERE player_id = ?", (drop_id,))
     else:
         conn.execute("UPDATE contracts SET player_id = ? WHERE player_id = ?", (keep_id, drop_id))
-    # Re-point elo_history
+
+    # Re-point elo_history, org_player_finances, org_player_goals, season_awards, player_titles
     conn.execute("UPDATE elo_history SET player_id = ? WHERE player_id = ?", (keep_id, drop_id))
-    # Merge player_legend_xp (ignore unique collisions)
+    for tbl in ("org_player_finances", "org_player_goals", "season_awards", "player_titles"):
+        if tbl in tables:
+            conn.execute(f"UPDATE OR IGNORE {tbl} SET player_id = ? WHERE player_id = ?", (keep_id, drop_id))
+            conn.execute(f"DELETE FROM {tbl} WHERE player_id = ?", (drop_id,))
+
+    # Re-point friends & rivalries cleanly without unique collisions
+    if "friends" in tables:
+        conn.execute("UPDATE OR IGNORE friends SET player_id = ? WHERE player_id = ?", (keep_id, drop_id))
+        conn.execute("DELETE FROM friends WHERE player_id = ?", (drop_id,))
+    if "rivalries" in tables:
+        conn.execute("UPDATE OR IGNORE rivalries SET opponent_id = ? WHERE opponent_id = ?", (keep_id, drop_id))
+        conn.execute("DELETE FROM rivalries WHERE opponent_id = ?", (drop_id,))
+    if "duo_interactions" in tables:
+        conn.execute("UPDATE duo_interactions SET partner_id = ? WHERE partner_id = ?", (keep_id, drop_id))
+    if "character_relationships" in tables:
+        conn.execute("UPDATE OR IGNORE character_relationships SET player_id = ? WHERE player_id = ?", (keep_id, drop_id))
+        conn.execute("DELETE FROM character_relationships WHERE player_id = ?", (drop_id,))
+
+    # Merge player_legend_xp (keep higher level/xp, drop collisions)
     conn.execute("DELETE FROM player_legend_xp WHERE player_id = ?", (drop_id,))
 
     # Re-point duos cleanly without creating self-duos or duplicate pairs
@@ -1084,6 +1110,25 @@ def _repoint_and_delete_player(conn: sqlite3.Connection, drop_id: int, keep_id: 
             conn.execute("DELETE FROM duos WHERE id = ?", (did,))
         else:
             conn.execute("UPDATE duos SET player1_id = ?, player2_id = ? WHERE id = ?", (np1, np2, did))
+
+    # Re-point trios cleanly without self-trios
+    if "trios" in tables:
+        drop_trios = conn.execute(
+            "SELECT id, player1_id, player2_id, player3_id FROM trios WHERE player1_id = ? OR player2_id = ? OR player3_id = ?",
+            (drop_id, drop_id, drop_id),
+        ).fetchall()
+        for tr in drop_trios:
+            tid, p1, p2, p3 = tr[0], tr[1], tr[2], tr[3]
+            np1 = keep_id if p1 == drop_id else p1
+            np2 = keep_id if p2 == drop_id else p2
+            np3 = keep_id if p3 == drop_id else p3
+            if len({np1, np2, np3}) < 3:
+                conn.execute("DELETE FROM trios WHERE id = ?", (tid,))
+            else:
+                conn.execute(
+                    "UPDATE trios SET player1_id = ?, player2_id = ?, player3_id = ? WHERE id = ?",
+                    (np1, np2, np3, tid),
+                )
 
     conn.execute("DELETE FROM players WHERE id = ? AND is_user = 0", (drop_id,))
 
@@ -1342,22 +1387,27 @@ def clean_existing_career_duplicates_and_enrich(conn: sqlite3.Connection, career
                 demoted_pids.append(pid)
 
         new_name = sanitize_player_name(r["name"], bh)
-        new_ovr = int(r["overall"])
-        new_pot = int(r["potential"])
+        existing_ovr = int(r["overall"])
+        existing_pot = int(r["potential"])
+        new_ovr = existing_ovr
+        new_pot = existing_pot
         new_earnings = float(r["earnings"] or 0.0)
         new_org_id = r["organization_id"]
+        is_protected_growth = bool(in_user_org or pid in protected_pids or peak >= 2100)
 
         if is_ret:
             new_ovr = 70
             new_pot = max(72, new_pot)
         elif prof is not None:
-            new_name = prof.canonical_name
-            if prof.canonical_name == "IRIS | Shira":
+            if not in_user_org:
+                new_name = prof.canonical_name
+            if prof.canonical_name == "IRIS | Shira" and not in_user_org:
                 new_ovr = min(new_ovr, prof.overall)
-                new_pot = prof.potential
+                new_pot = max(existing_pot, prof.potential)
             else:
-                new_ovr = max(prof.overall - 1, min(prof.potential, max(prof.overall, new_ovr)))
-                new_pot = max(prof.potential, new_ovr)
+                # Preserve dynamic ORG / career growth — NEVER lower existing OVR or Potential!
+                new_ovr = max(existing_ovr, prof.overall)
+                new_pot = max(existing_pot, prof.potential, new_ovr)
         else:
             honest_ovr, honest_pot, _ = compute_pr_calibrated_overall(
                 "__ladder_only__", reg, rating, peak, wins, losses, 200, tier, rng=rng, brawlhalla_id=None
@@ -1367,7 +1417,8 @@ def clean_existing_career_duplicates_and_enrich(conn: sqlite3.Connection, career
                 honest_ovr = max(honest_ovr, bt_ovr)
                 honest_pot = max(honest_pot, bt_pot)
 
-            if new_ovr >= honest_ovr + 6 or (rating < 2100 and new_ovr >= 88):
+            # NEVER demote ORG roster members, active duo partners, or post-reset high-peak pros!
+            if not is_protected_growth and (new_ovr >= honest_ovr + 6 or (peak < 2100 and rating < 2100 and new_ovr >= 88)):
                 new_ovr = honest_ovr
                 new_pot = honest_pot
                 new_earnings = min(new_earnings, max(0.0, (honest_ovr - 72) * 350.0))
@@ -1400,12 +1451,16 @@ def clean_existing_career_duplicates_and_enrich(conn: sqlite3.Connection, career
                     return max(1, min(100, int(leg_lv_map[lname])))
                 return fallback_lv
 
-            if bh == SECRET_PRODIGY_BH_ID:
+            if in_user_org:
+                # Never overwrite a player's custom ORG pick or organically earned legend mastery!
+                main_lv = max(int(r["main_legend_level"] or 1), _save_real_lv(new_main, api_main_lv))
+                sec_lv = max(int(r["secondary_legend_level"] or 1), _save_real_lv(new_sec, api_sec_lv))
+            elif bh == SECRET_PRODIGY_BH_ID:
                 new_main = SECRET_PRODIGY_MAIN_LEGEND
                 new_sec = SECRET_PRODIGY_SECONDARY_LEGEND
                 main_lv = _save_real_lv(SECRET_PRODIGY_MAIN_LEGEND, api_main_lv)
                 sec_lv = _save_real_lv(SECRET_PRODIGY_SECONDARY_LEGEND, api_sec_lv)
-            elif recent_main and not in_user_org:
+            elif recent_main:
                 # Top 20 / PR Pros: Apply true recent 2026 Main Legend (don't overwrite user-requested ORG main!)
                 rm = normalize_legend(recent_main, fallback=api_main)
                 rs = normalize_legend(recent_sec, fallback=(api_main if api_main != rm else api_sec))

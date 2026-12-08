@@ -1,8 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, Crown, Flame, Lock, Search, ShoppingBag, Sparkles, Star } from "lucide-react";
+import { Award, Check, Crown, Flame, Lock, Search, ShoppingBag, Sparkles, Star } from "lucide-react";
 import { api } from "../api/client";
 
-type CategoryTab = "all" | "crossover" | "battle_pass" | "mythic";
+type CategoryTab = "all" | "metadev" | "crossover" | "battle_pass" | "mythic";
 
 export function SkinsStoreSection({
   careerId,
@@ -96,9 +96,18 @@ export function SkinsStoreSection({
     );
   }
 
-  const counts = store.counts_by_category || { all: 0, crossover: 0, battle_pass: 0, mythic: 0 };
+  const counts = store.counts_by_category || { all: 0, metadev: 0, crossover: 0, battle_pass: 0, mythic: 0 };
 
   function getRarityStyle(cat: string) {
+    if (cat === "metadev") {
+      return {
+        border: "border-[#2dd4bf]/85",
+        bg: "from-[#0b2f2e] via-[#122030] to-[#1a1829]",
+        badge: "bg-teal-400/20 border-teal-300/80 text-teal-200",
+        ring: "#2dd4bf",
+        label: "METADEV",
+      };
+    }
     if (cat === "mythic") {
       return {
         border: "border-[#e879f9]/80",
@@ -144,13 +153,14 @@ export function SkinsStoreSection({
             </div>
             <div>
               <h2 className="text-lg sm:text-xl font-bold text-[#ffd700] uppercase tracking-wide flex items-center gap-2 brawl-shadow-sm">
-                <Sparkles className="w-5 h-5 text-[#38bdf8]" /> Crossovers &amp; Skins Lendárias (Lenda Nv. {store.unlock_level})
+                <Sparkles className="w-5 h-5 text-[#38bdf8]" /> Crossovers, Metadevs &amp; Skins Lendárias (Lenda Nv. {store.unlock_level})
               </h2>
               <p className="text-xs text-[#bdd4e8] mt-0.5">
-                Alcance <strong className="text-[#ffd700]">Nível {store.unlock_level}</strong> com qualquer Lenda para liberar os{" "}
-                <strong className="text-cyan-300">Crossovers oficiais</strong>,{" "}
-                <strong className="text-amber-300">Skins Finais de Passe de Batalha</strong> e{" "}
-                <strong className="text-fuchsia-300">Skins Míticas da Loja</strong> para compra e uso!
+                Alcance <strong className="text-[#ffd700]">Nível {store.unlock_level}</strong> com qualquer Lenda para liberar as{" "}
+                <strong className="text-teal-300">12 Skins Metadev oficiais</strong>,{" "}
+                <strong className="text-cyan-300">Crossovers</strong>,{" "}
+                <strong className="text-amber-300">Passes de Batalha</strong> e{" "}
+                <strong className="text-fuchsia-300">Skins Míticas</strong>!
               </p>
             </div>
           </div>
@@ -175,6 +185,7 @@ export function SkinsStoreSection({
           {(
             [
               ["all", `Todas (${counts.all})`, Sparkles],
+              ["metadev", `Metadevs (${counts.metadev || 0})`, Award],
               ["crossover", `Crossovers (${counts.crossover})`, Flame],
               ["battle_pass", `Passe de Batalha (${counts.battle_pass})`, Star],
               ["mythic", `Míticas & Épicas (${counts.mythic})`, Crown],
@@ -186,7 +197,9 @@ export function SkinsStoreSection({
               onClick={() => setCategory(id)}
               className={`rounded-lg px-3 py-1.5 text-xs font-bold uppercase inline-flex items-center gap-1.5 cursor-pointer border transition ${
                 category === id
-                  ? "bg-gradient-to-r from-[#2563eb] to-[#7c3aed] border-[#93c5fd] text-white shadow"
+                  ? id === "metadev"
+                    ? "bg-gradient-to-r from-[#0d9488] to-[#14b8a6] border-[#99f6e4] text-[#04211f] shadow"
+                    : "bg-gradient-to-r from-[#2563eb] to-[#7c3aed] border-[#93c5fd] text-white shadow"
                   : "bg-[#152536] border-[#2c4863] text-[#9cb5cc] hover:text-white hover:border-[#38bdf8]"
               }`}
             >
@@ -216,7 +229,7 @@ export function SkinsStoreSection({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Buscar Chun-Li, Darth Vader, SpongeBob, Ascended, Mordex, Attack on Titan..."
+              placeholder="Buscar Metadev, Chun-Li, Darth Vader, SpongeBob, Ascended, Mordex..."
               className="w-full rounded-lg border border-[#2b4661] bg-[#0b1520] pl-8 pr-3 py-1.5 text-xs text-white placeholder-[#6b86a1] focus:border-[#38bdf8] focus:outline-none"
             />
           </div>

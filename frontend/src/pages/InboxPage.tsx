@@ -61,6 +61,25 @@ export function InboxPage({
         } else if (action === "decline") {
           onNotify(`Convite 2v2 de ${msg.payload?.friend_name || "amigo"} recusado.`);
         }
+      } else if (msg.category === "fan_friend_request") {
+        if (action === "accept") {
+          const regenTag = (res as any).found_regen ? " ✨ VOCÊ ENCONTROU UM REGEN!" : "";
+          onNotify(((res as any).message || `Pedido de amizade de ${msg.payload?.player_name || "fã"} aceito!`) + regenTag);
+        } else if (action === "decline") {
+          onNotify(`Pedido de amizade de ${msg.payload?.player_name || "fã"} recusado.`);
+        }
+      } else if (msg.category === "org_player_application") {
+        if (action === "accept") {
+          onNotify((res as any).message || `${msg.payload?.player_name || "Pro player"} contratado para sua ORG!`);
+        } else if (action === "decline") {
+          onNotify(`Candidatura de ${msg.payload?.player_name || "jogador"} recusada.`);
+        }
+      } else if (msg.category === "super_org_buyout") {
+        if (action === "accept") {
+          onNotify((res as any).message || `Venda concluída! Multa milionária creditada no caixa da ORG.`);
+        } else if (action === "decline") {
+          onNotify((res as any).message || `Proposta da Super-ORG recusada (+3 Prestígio)!`);
+        }
       } else {
         if (action === "accept") onNotify("Proposta aceita!");
         if (action === "decline") onNotify("Proposta recusada.");
@@ -125,12 +144,18 @@ export function InboxPage({
               const isCampInvite = m.category === "tournament_invite";
               const isContractExpiring = m.category === "org_contract_expiring";
               const isFriend2v2 = m.category === "friend_2v2_invite";
+              const isFanFriend = m.category === "fan_friend_request";
+              const isOrgApp = m.category === "org_player_application";
+              const isSuperBuyout = m.category === "super_org_buyout";
               const isOffer =
                 m.category === "org_offer" ||
                 m.category === "sponsor_offer" ||
                 isCampInvite ||
                 isContractExpiring ||
-                isFriend2v2;
+                isFriend2v2 ||
+                isFanFriend ||
+                isOrgApp ||
+                isSuperBuyout;
               const pending = m.status === "unread" || m.status === "read";
               const p = m.payload || {};
 
@@ -141,6 +166,9 @@ export function InboxPage({
                 org_report: "Relatório ORG",
                 ranked_reset: "Reset Ranked",
                 friend_2v2_invite: "Convite Amigo 2v2",
+                fan_friend_request: "Fã da Ranked (Amizade)",
+                org_player_application: "Candidatura ORG (50% OFF)",
+                super_org_buyout: "💰 Proposta Super-ORG",
                 secret_bond: "Vínculo Especial ✨",
               };
 
@@ -148,7 +176,7 @@ export function InboxPage({
                 <div
                   key={m.id}
                   className={`rounded-xl border-2 p-4 transition ${
-                    (isCampInvite || isContractExpiring) && pending
+                    (isCampInvite || isContractExpiring || isSuperBuyout) && pending
                       ? "border-[#ffd700] bg-gradient-to-r from-[#242010] to-[#132436]"
                       : m.status === "unread"
                         ? "border-[#38b6ff] bg-[#132b40]"
@@ -267,7 +295,13 @@ export function InboxPage({
                                 ? `Renovar (+${p.weeks_total || 16} sem)`
                                 : isFriend2v2
                                   ? "Jogar Ranked 2v2"
-                                  : "Aceitar"}
+                                  : isFanFriend
+                                    ? "Aceitar Amizade (+60 Fãs)"
+                                    : isOrgApp
+                                      ? `Contratar (USD ${Number(p.discounted_signing_bonus || 0).toLocaleString()} • 50% OFF)`
+                                      : isSuperBuyout
+                                        ? `Vender Craque (+USD ${Number(p.buyout_usd || 0).toLocaleString()})`
+                                        : "Aceitar"}
                           </button>
                           <button
                             disabled={busyId === m.id}
@@ -279,7 +313,9 @@ export function InboxPage({
                               ? "Recusar Camp"
                               : isContractExpiring
                                 ? "Dispensar Aviso"
-                                : "Recusar"}
+                                : isSuperBuyout
+                                  ? "Segurar Craque (+3 Prestígio)"
+                                  : "Recusar"}
                           </button>
                         </>
                       ) : (

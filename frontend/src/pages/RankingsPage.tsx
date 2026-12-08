@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Building2,
   ChevronLeft,
@@ -18,7 +18,7 @@ import { api } from "../api/client";
 import { ChampionBadgesRow, LegendAvatar, OvrBadge, Panel, PlayerNameTag } from "../components/UiKit";
 import type { MetaData, Player, UserDuoStatus } from "../types";
 
-type RankingTab = "1v1" | "2v2" | "3v3" | "pr" | "earnings" | "orgs" | "mastery";
+type RankingTab = "1v1" | "2v2" | "3v3" | "pr" | "orgs" | "mastery" | "awards" | "hall" | "earnings";
 
 export function RankingsPage({
   careerId,
@@ -50,6 +50,10 @@ export function RankingsPage({
   const [orgs, setOrgs] = useState<any[]>([]);
   const [masteryEntries, setMasteryEntries] = useState<any[]>([]);
   const [allLegends, setAllLegends] = useState<string[]>([]);
+  const [awardsData, setAwardsData] = useState<any | null>(null);
+  const [awardsSplitKey, setAwardsSplitKey] = useState<string | undefined>(undefined);
+  const [hallData, setHallData] = useState<any | null>(null);
+  const [hallCategory, setHallCategory] = useState<string>("ALL");
   const [userDuoStatus, setUserDuoStatus] = useState<UserDuoStatus | null>(null);
   const [total1v1, setTotal1v1] = useState(0);
   const [totalPages1v1, setTotalPages1v1] = useState(1);
@@ -62,14 +66,25 @@ export function RankingsPage({
 
   const [importing, setImporting] = useState(false);
   const [syncingApi, setSyncingApi] = useState(false);
+  const loadSeqRef = useRef(0);
 
   const effectiveSort1v1 = tab === "pr" ? "pr_score_1v1" : tab === "earnings" ? "earnings" : sortBy;
 
   async function load(targetPage = page) {
+    const reqId = ++loadSeqRef.current;
     try {
       const regParam = region === "ALL" ? undefined : region;
-      if (tab === "orgs") {
+      if (tab === "hall") {
+        const res = await api.getHallOfFame(careerId, hallCategory);
+        if (reqId !== loadSeqRef.current) return;
+        setHallData(res);
+      } else if (tab === "awards") {
+        const res = await api.getSeasonAwards(careerId, awardsSplitKey);
+        if (reqId !== loadSeqRef.current) return;
+        setAwardsData(res);
+      } else if (tab === "orgs") {
         const res = await api.getOrgsRanking(careerId, { region: regParam, search });
+        if (reqId !== loadSeqRef.current) return;
         setOrgs(res.orgs || []);
       } else if (tab === "mastery") {
         const res = await api.getMasteryRanking(careerId, {
@@ -79,6 +94,7 @@ export function RankingsPage({
           page: targetPage,
           page_size: 50,
         });
+        if (reqId !== loadSeqRef.current) return;
         setMasteryEntries(res.entries || []);
         setTotalMastery(res.total || 0);
         setTotalPagesMastery(res.total_pages || 1);
@@ -91,6 +107,7 @@ export function RankingsPage({
           page: targetPage,
           page_size: 50,
         });
+        if (reqId !== loadSeqRef.current) return;
         setTrios(res.trios || []);
         setTotal3v3(res.total || 0);
         setTotalPages3v3(res.total_pages || 1);
@@ -105,6 +122,7 @@ export function RankingsPage({
           page: targetPage,
           page_size: 50,
         });
+        if (reqId !== loadSeqRef.current) return;
         setPlayers(res.players_1v1);
         setDuos(res.duos_2v2);
         setUserDuoStatus(res.user_duo_status);
@@ -114,6 +132,7 @@ export function RankingsPage({
         setTotalPages2v2(res.total_pages_2v2);
       }
     } catch (err: any) {
+      if (reqId !== loadSeqRef.current) return;
       onNotify(err.message, "err");
     }
   }
@@ -121,7 +140,7 @@ export function RankingsPage({
   useEffect(() => {
     setPage(1);
     load(1);
-  }, [careerId, tab, region, tier, search, sortBy, sortBy2v2, sortBy3v3, legendFilter, retiredOnly]);
+  }, [careerId, tab, region, tier, search, sortBy, sortBy2v2, sortBy3v3, legendFilter, retiredOnly, awardsSplitKey, hallCategory]);
 
   useEffect(() => {
     load(page);
@@ -165,7 +184,7 @@ export function RankingsPage({
         ? totalPages3v3
         : tab === "mastery"
           ? totalPagesMastery
-          : tab === "orgs"
+          : tab === "orgs" || tab === "awards" || tab === "hall"
             ? 1
             : totalPages1v1;
 
@@ -312,6 +331,26 @@ export function RankingsPage({
         </div>
       )}
 
+      {tab === "awards" && (
+        <div className="rounded-xl border-2 border-[#ffd700] bg-gradient-to-r from-[#2e230a] via-[#1c2338] to-[#112334] p-3.5 flex items-center gap-3 text-xs text-[#fef3c7]">
+          <Crown className="w-5 h-5 text-[#ffd700] shrink-0" />
+          <div>
+            <strong className="text-[#ffd700] uppercase">Prêmio Top 20 Semestral (Estilo HLTV):</strong>{" "}
+            Ao final de cada semestre (Pós-Midseason em 16 Jun e Pós-BCX em 18 Nov), os <strong>20 melhores jogadores do mundo</strong> são coroados oficialmente com base em títulos, Top 8 em campeonatos, Peak ELO e consistência competitiva!
+          </div>
+        </div>
+      )}
+
+      {tab === "hall" && (
+        <div className="rounded-xl border-2 border-[#a855f7] bg-gradient-to-r from-[#28123c] via-[#1c1a3a] to-[#112334] p-3.5 flex items-center gap-3 text-xs text-[#f3e8ff]">
+          <Sparkles className="w-5 h-5 text-[#f472b6] shrink-0" />
+          <div>
+            <strong className="text-[#ffd700] uppercase">Hall da Fama &amp; Linha do Tempo da Carreira:</strong>{" "}
+            A memória permanente do seu save — acompanhe ano a ano os campeões de <strong>BCX &amp; Midseason</strong>, <strong>MVPs #1 HLTV</strong>, <strong>Eras do Meta</strong>, <strong>Aposentadorias</strong>, <strong>Roster Shuffles</strong> e seus próprios marcos!
+          </div>
+        </div>
+      )}
+
       {/* Corehalla-Style Filters Toolbar */}
       <div className="brawl-panel p-4 flex flex-wrap items-center gap-3">
         <div className="flex flex-wrap rounded-lg border-2 border-[#2a4561] bg-[#0e1a26] p-0.5 text-xs">
@@ -323,6 +362,8 @@ export function RankingsPage({
               { id: "pr", label: "PR Score", activeCls: "bg-[#a855f7] text-white" },
               { id: "orgs", label: "Guildas / ORGs", activeCls: "bg-[#f59e0b] text-[#0c1622]" },
               { id: "mastery", label: "Maestria Lendas", activeCls: "bg-[#ec4899] text-white" },
+              { id: "awards", label: "Top 20 (HLTV)", activeCls: "bg-gradient-to-r from-[#f59e0b] to-[#ffd700] text-[#0c1622] font-bold" },
+              { id: "hall", label: "Hall da Fama", activeCls: "bg-gradient-to-r from-[#8b5cf6] to-[#ec4899] text-white font-bold" },
               { id: "earnings", label: "Earnings", activeCls: "bg-[#3dd68c] text-[#0c1622]" },
             ] as const
           ).map((t) => (
@@ -341,6 +382,49 @@ export function RankingsPage({
           ))}
         </div>
 
+        {tab === "hall" && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            {[
+              { id: "ALL", label: "Todos" },
+              { id: "bcx_champ", label: "🏆 BCX / LAN" },
+              { id: "hltv_mvp", label: "👑 MVP HLTV" },
+              { id: "meta_era", label: "⚔️ Eras do Meta" },
+              { id: "retirement", label: "🎖️ Aposentadorias" },
+              { id: "roster_shuffle", label: "🔄 Roster Shuffle" },
+              { id: "user_milestone", label: "⭐ Seus Marcos" },
+            ].map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setHallCategory(cat.id)}
+                className={`rounded-lg border px-2.5 py-1.5 uppercase cursor-pointer transition ${
+                  hallCategory === cat.id
+                    ? "border-[#c084fc] bg-[#2e1445] text-[#f5d0fe] font-bold"
+                    : "border-[#2a4561] bg-[#0e1a26] text-[#9cb5cc] hover:text-white"
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {tab === "awards" && awardsData?.splits?.length > 0 && (
+          <select
+            value={awardsSplitKey ?? awardsData.selected_split_key ?? "live"}
+            onChange={(e) => setAwardsSplitKey(e.target.value)}
+            className="rounded-lg border-2 border-[#ffd700]/70 bg-[#0e1a26] px-3 py-2 text-xs text-[#ffd700] font-semibold"
+          >
+            {awardsData.splits.map((sp: any) => (
+              <option key={sp.split_key} value={sp.split_key}>
+                {sp.is_live ? `🔴 ${sp.split_label}` : `🏆 ${sp.split_label}`}
+              </option>
+            ))}
+          </select>
+        )}
+
+        {tab !== "awards" && tab !== "hall" && (
+        <>
         <div className="relative flex-1 min-w-44">
           <Search className="w-4 h-4 text-[#7c97b0] absolute left-3 top-2.5" />
           <input
@@ -460,9 +544,12 @@ export function RankingsPage({
             <Crown className="w-3.5 h-3.5 text-[#ffd700]" /> The Originals
           </button>
         )}
+        </>
+        )}
       </div>
 
       {/* Prestige & Champion Badges Legend Bar */}
+      {tab !== "awards" && tab !== "hall" && (
       <div className="rounded-lg bg-[#101e2b] border border-[#243d55] px-3.5 py-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-[#9cb5cc]">
         <span className="inline-flex items-center gap-1.5">
           <span className="brawl-gold-name">Nome Dourado</span>
@@ -488,11 +575,426 @@ export function RankingsPage({
           <span>Midseason 2v2</span>
         </span>
       </div>
+      )}
 
       {/* Tables (ZERO "Bot Difficulty" column!) */}
       <Panel className="p-0 overflow-hidden">
         <div className="overflow-x-auto">
-          {tab === "orgs" ? (
+          {tab === "hall" ? (
+            <div className="p-5 space-y-6">
+              {!hallData ? (
+                <div className="p-8 text-center text-xs text-[#8ba5bf]">Carregando Hall da Fama &amp; Linha do Tempo...</div>
+              ) : (
+                <>
+                  {/* KPI Summary Strip */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 font-num">
+                    <div className="rounded-xl border border-[#4c2f7a] bg-[#161029] p-3 text-center">
+                      <div className="text-[10px] uppercase text-[#d8b4fe]">Marcos na História</div>
+                      <div className="text-2xl font-bold text-white mt-0.5">{hallData.counts?.total_events ?? 0}</div>
+                    </div>
+                    <div className="rounded-xl border border-[#8f6c18] bg-[#241c09] p-3 text-center">
+                      <div className="text-[10px] uppercase text-[#fde68a]">Lendas Aposentadas</div>
+                      <div className="text-2xl font-bold text-[#ffd700] mt-0.5">{hallData.counts?.retired_legends ?? 0}</div>
+                    </div>
+                    <div className="rounded-xl border border-[#9a3412] bg-[#29120c] p-3 text-center">
+                      <div className="text-[10px] uppercase text-[#fdba74]">Rivalidades Oficiais</div>
+                      <div className="text-2xl font-bold text-[#fb923c] mt-0.5">{hallData.counts?.official_rivalries ?? 0}</div>
+                    </div>
+                  </div>
+
+                  {/* Year-by-Year Timeline */}
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between border-b border-[#243d55] pb-2">
+                      <h2 className="text-base uppercase font-bold text-[#ffd700]">
+                        📜 Linha do Tempo da Carreira (Ano a Ano)
+                      </h2>
+                      <span className="text-[11px] text-[#8ba5bf]">
+                        {hallData.timeline?.length || 0} ano(s) registrado(s)
+                      </span>
+                    </div>
+
+                    {!hallData.timeline?.length ? (
+                      <div className="rounded-xl border border-[#243d55] bg-[#0d1926] p-6 text-center text-xs text-[#8ba5bf]">
+                        Nenhum marco encontrado nesta categoria ainda — avance a temporada, dispute Camps e faça história!
+                      </div>
+                    ) : (
+                      <div className="space-y-5">
+                        {hallData.timeline.map((grp: any) => (
+                          <div key={grp.year} className="space-y-2">
+                            <div className="flex items-center gap-2.5">
+                              <span className="rounded-lg bg-gradient-to-r from-[#8b5cf6] to-[#ec4899] px-3 py-1 font-num text-sm font-extrabold text-white shadow">
+                                {grp.year}
+                              </span>
+                              <div className="flex-1 h-px bg-[#243d55]" />
+                              <span className="text-[10px] text-[#7c97b0] font-num">
+                                {grp.events.length} evento(s)
+                              </span>
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                              {grp.events.map((ev: any) => {
+                                const catStyle: Record<string, { badge: string; border: string; label: string }> = {
+                                  bcx_champ: { badge: "bg-[#3b2c06] text-[#ffd700] border-[#f5c52b]", border: "border-[#b0861c]/70", label: "🏆 BCX / LAN" },
+                                  hltv_mvp: { badge: "bg-[#3b2108] text-[#fbbf24] border-[#f59e0b]", border: "border-[#d97706]/70", label: "👑 MVP HLTV" },
+                                  meta_era: { badge: "bg-[#132c45] text-[#7ae4e7] border-[#38b6ff]", border: "border-[#2c5d87]", label: "⚔️ ERA DO META" },
+                                  newgen_class: { badge: "bg-[#0e3240] text-[#67e8f9] border-[#06b6d4]", border: "border-[#0891b2]/70", label: "🌟 NEWGENS" },
+                                  retirement: { badge: "bg-[#2e2412] text-[#fcd34d] border-[#ca8a04]", border: "border-[#854d0e]/70", label: "🎖️ HALL DA FAMA" },
+                                  roster_shuffle: { badge: "bg-[#2a153d] text-[#e879f9] border-[#c084fc]", border: "border-[#9333ea]/70", label: "🔄 ROSTER SHUFFLE" },
+                                  user_milestone: { badge: "bg-[#103324] text-[#6ee7b7] border-[#10b981]", border: "border-[#059669]/80", label: "⭐ SEU MARCO" },
+                                };
+                                const st = catStyle[ev.category] || {
+                                  badge: "bg-[#192c40] text-[#b4c8db] border-[#325475]",
+                                  border: "border-[#263f59]",
+                                  label: ev.category,
+                                };
+                                return (
+                                  <div
+                                    key={ev.id}
+                                    className={`rounded-xl border bg-[#0f1c2a] p-3.5 space-y-1.5 ${st.border}`}
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className={`rounded border px-2 py-0.5 text-[10px] font-bold uppercase ${st.badge}`}>
+                                        {st.label}
+                                      </span>
+                                      <span className="font-num text-[10px] text-[#7c97b0]">
+                                        {ev.event_date || ev.year}
+                                        {ev.region ? ` • ${ev.region}` : ""}
+                                      </span>
+                                    </div>
+                                    <div className="text-xs sm:text-sm font-bold text-white leading-snug">
+                                      {ev.title}
+                                    </div>
+                                    {ev.subtitle && (
+                                      <p className="text-[11px] text-[#9cb5cc] leading-relaxed">{ev.subtitle}</p>
+                                    )}
+                                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                      {ev.player_id && ev.player_name && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onOpenProfile?.(ev.player_id)}
+                                          className="text-[11px] text-[#7ae4e7] hover:text-[#ffd700] hover:underline font-semibold cursor-pointer"
+                                        >
+                                          Ver perfil de {ev.player_name} →
+                                        </button>
+                                      )}
+                                      {ev.meta_era && (
+                                        <span className="rounded bg-[#132638] border border-[#2b4c6b] px-2 py-0.5 text-[10px] text-[#7ae4e7]">
+                                          Meta: {ev.meta_era}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bottom 2-column showcase: Retired Legends Wall & Official Rivalries */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-2 border-t border-[#243d55]">
+                    {/* Legends Wall */}
+                    <div className="rounded-xl border border-[#8f6c18]/70 bg-[#141720] p-4 space-y-3">
+                      <div className="text-xs font-bold uppercase text-[#ffd700] flex items-center gap-1.5">
+                        <Crown className="w-4 h-4" /> Mural das Lendas ({hallData.legends_wall?.length || 0})
+                      </div>
+                      <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                        {(hallData.legends_wall || []).map((lg: any) => (
+                          <button
+                            key={lg.id}
+                            type="button"
+                            onClick={() => onOpenProfile?.(lg.id)}
+                            className="w-full text-left rounded-lg border border-[#3a3016] bg-[#1b1a14] hover:border-[#ffd700] p-2 flex items-center justify-between gap-2 cursor-pointer transition"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <LegendAvatar src={lg.portrait} name={lg.main_legend} size="xs" borderColor="#ffd700" />
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#fde68a] truncate">{lg.name}</div>
+                                <div className="text-[10px] text-[#9cb5cc]">
+                                  {lg.region} • {lg.main_legend} • {lg.age}a
+                                </div>
+                              </div>
+                            </div>
+                            <div className="text-right font-num shrink-0">
+                              <div className="text-[11px] font-bold text-[#3dd68c]">
+                                ${Math.round(lg.earnings || 0).toLocaleString("en-US")}
+                              </div>
+                              <div className="text-[9px] text-[#ffd700]">
+                                {lg.bcx_titles > 0 ? `${lg.bcx_titles}x BCX` : `${lg.total_titles} título(s)`}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Official Rivalries */}
+                    <div className="rounded-xl border border-[#9a3412]/70 bg-[#1a1114] p-4 space-y-3">
+                      <div className="text-xs font-bold uppercase text-[#fb923c] flex items-center gap-1.5">
+                        <Flame className="w-4 h-4" /> Rivalidades &amp; H2H ({hallData.rivalries?.length || 0})
+                      </div>
+                      {!hallData.rivalries?.length ? (
+                        <p className="text-[11px] text-[#8ba5bf]">
+                          Enfrente o mesmo adversário em campeonatos ou Ranked para criar Rivalidades Oficiais!
+                        </p>
+                      ) : (
+                        <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
+                          {hallData.rivalries.map((rv: any) => (
+                            <button
+                              key={rv.opponent_id}
+                              type="button"
+                              onClick={() => onOpenProfile?.(rv.opponent_id)}
+                              className={`w-full text-left rounded-lg border p-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                                rv.is_official
+                                  ? "border-[#f97316] bg-[#2b120e]"
+                                  : "border-[#362833] bg-[#161522] hover:border-[#fb923c]"
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <LegendAvatar
+                                  src={rv.portrait}
+                                  name={rv.main_legend}
+                                  size="xs"
+                                  borderColor={rv.is_official ? "#f97316" : "#64748b"}
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold text-white truncate">
+                                    {rv.is_official ? "🔥 " : ""}
+                                    {rv.tagged_name || rv.name}
+                                  </div>
+                                  <div className="text-[10px] text-[#fdba74] truncate">
+                                    {rv.rivalry_title || `${rv.meetings_total} confrontos (${rv.camp_meetings} Camp)`}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="font-num text-xs shrink-0">
+                                <span className="text-[#3dd68c] font-bold">{rv.user_wins}</span>
+                                <span className="text-[#6f8ba6]">–</span>
+                                <span className="text-[#ff6b81] font-bold">{rv.opp_wins}</span>
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          ) : tab === "awards" ? (
+            <div className="p-5 space-y-5">
+              {!awardsData ? (
+                <div className="p-8 text-center text-xs text-[#8ba5bf]">Carregando premiação Top 20 Semestral...</div>
+              ) : (
+                <>
+                  {/* Ceremony Header */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#253c54] pb-3">
+                    <div>
+                      <div className="text-[10px] uppercase tracking-wider text-[#ffd700] font-bold">
+                        {awardsData.is_live_projection
+                          ? "PROJEÇÃO AO VIVO DA TEMPORADA (ATUALIZADA CONFORME OS CAMPS E PEAK ELO)"
+                          : "CERIMÔNIA OFICIAL FINALIZADA"}
+                      </div>
+                      <h2 className="text-xl text-white uppercase font-bold mt-0.5">
+                        {awardsData.selected_split_label}
+                      </h2>
+                    </div>
+                    <span
+                      className={`rounded-full px-3 py-1 text-[11px] font-bold uppercase ${
+                        awardsData.is_live_projection
+                          ? "bg-[#1a334a] border border-[#38b6ff] text-[#7ae4e7]"
+                          : "bg-[#3b2c06] border border-[#ffd700] text-[#ffd700]"
+                      }`}
+                    >
+                      {awardsData.is_live_projection ? "Corrida em Aberto" : "Top 20 Oficial"}
+                    </span>
+                  </div>
+
+                  {/* Top Spotlight Row: #1 MVP + Revelação + Melhor Dupla 2v2 */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {awardsData.top20?.[0] && (
+                      <div className="rounded-2xl border-2 border-[#ffd700] bg-gradient-to-br from-[#33270a] via-[#1c2335] to-[#0f1c29] p-4 flex items-center gap-3.5 shadow-[0_0_24px_rgba(255,215,0,0.16)]">
+                        <LegendAvatar
+                          src={awardsData.top20[0].portrait}
+                          name={awardsData.top20[0].main_legend}
+                          size="md"
+                          borderColor="#ffd700"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] uppercase text-[#ffd700] font-bold flex items-center gap-1">
+                            <Crown className="w-3.5 h-3.5" /> #1 MVP DO SEMESTRE
+                          </div>
+                          <button
+                            onClick={() => onOpenProfile && awardsData.top20[0].player_id && onOpenProfile(awardsData.top20[0].player_id)}
+                            className="text-base font-bold text-white hover:text-[#ffd700] hover:underline truncate block cursor-pointer text-left"
+                          >
+                            {awardsData.top20[0].tagged_name || awardsData.top20[0].player_name}
+                          </button>
+                          <div className="text-[11px] text-[#cbd5e1] mt-0.5 truncate">
+                            {awardsData.top20[0].highlight_text}
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-2 font-num text-xs">
+                            <span className="rounded bg-[#ffd700] text-[#0c1622] px-2 py-0.5 font-extrabold">
+                              Rating {Number(awardsData.top20[0].rating_score).toFixed(2)}
+                            </span>
+                            <span className="text-[#7ae4e7]">{awardsData.top20[0].region}</span>
+                            <span className="text-[#fde68a]">OVR {awardsData.top20[0].overall}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {awardsData.breakout && (
+                      <div className="rounded-2xl border-2 border-[#34d399]/80 bg-gradient-to-br from-[#0e2e24] via-[#132634] to-[#0f1c29] p-4 flex items-center gap-3.5">
+                        <LegendAvatar
+                          src={awardsData.breakout.portrait}
+                          name={awardsData.breakout.main_legend}
+                          size="md"
+                          borderColor="#34d399"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] uppercase text-[#6ee7b7] font-bold flex items-center gap-1">
+                            <Sparkles className="w-3.5 h-3.5" /> REVELAÇÃO DO SEMESTRE
+                          </div>
+                          <button
+                            onClick={() => onOpenProfile && awardsData.breakout.player_id && onOpenProfile(awardsData.breakout.player_id)}
+                            className="text-base font-bold text-white hover:text-[#6ee7b7] hover:underline truncate block cursor-pointer text-left"
+                          >
+                            {awardsData.breakout.tagged_name || awardsData.breakout.player_name}
+                          </button>
+                          <div className="text-[11px] text-[#cbd5e1] mt-0.5 truncate">
+                            {awardsData.breakout.highlight_text}
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-2 font-num text-xs">
+                            <span className="rounded bg-[#10b981] text-[#071612] px-2 py-0.5 font-extrabold">
+                              Rating {Number(awardsData.breakout.rating_score).toFixed(2)}
+                            </span>
+                            <span className="text-[#7ae4e7]">{awardsData.breakout.region}</span>
+                            <span className="text-[#6ee7b7]">OVR {awardsData.breakout.overall}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {awardsData.best_duo && (
+                      <div className="rounded-2xl border-2 border-[#38b6ff]/80 bg-gradient-to-br from-[#102940] via-[#1b223b] to-[#0f1c29] p-4 flex items-center gap-3.5">
+                        <LegendAvatar
+                          src={awardsData.best_duo.portrait}
+                          name={awardsData.best_duo.main_legend}
+                          size="md"
+                          borderColor="#38b6ff"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] uppercase text-[#7ae4e7] font-bold flex items-center gap-1">
+                            <Trophy className="w-3.5 h-3.5" /> MELHOR DUPLA 2V2
+                          </div>
+                          <button
+                            onClick={() => onOpenProfile && awardsData.best_duo.player_id && onOpenProfile(awardsData.best_duo.player_id)}
+                            className="text-sm font-bold text-white hover:text-[#7ae4e7] hover:underline truncate block cursor-pointer text-left"
+                          >
+                            {awardsData.best_duo.tagged_name || awardsData.best_duo.player_name}
+                          </button>
+                          <div className="text-[11px] text-[#cbd5e1] mt-0.5 truncate">
+                            {awardsData.best_duo.highlight_text}
+                          </div>
+                          <div className="mt-1.5 flex items-center gap-2 font-num text-xs">
+                            <span className="rounded bg-[#38b6ff] text-[#0c1622] px-2 py-0.5 font-extrabold">
+                              Rating {Number(awardsData.best_duo.rating_score).toFixed(2)}
+                            </span>
+                            <span className="text-[#7ae4e7]">{awardsData.best_duo.region}</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Full Top 20 HLTV Table */}
+                  <table className="w-full text-left text-xs corehalla-table">
+                    <thead>
+                      <tr>
+                        <th className="py-3 px-3">Pos.</th>
+                        <th className="py-3 px-3">Jogador</th>
+                        <th className="py-3 px-3">Serv.</th>
+                        <th className="py-3 px-3">Main</th>
+                        <th className="py-3 px-3">OVR</th>
+                        <th className="py-3 px-3">Peak 1v1 / 2v2</th>
+                        <th className="py-3 px-3">Destaques do Semestre</th>
+                        <th className="py-3 px-3 text-right">Rating HLTV</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(awardsData.top20 || []).map((aw: any) => {
+                        const rk = Number(aw.rank_num || 1);
+                        const medalCls =
+                          rk === 1
+                            ? "text-[#ffd700] font-extrabold text-sm"
+                            : rk <= 3
+                              ? "text-[#38bdf8] font-bold"
+                              : rk <= 10
+                                ? "text-[#c084fc] font-bold"
+                                : "text-[#9cb5cc]";
+                        return (
+                          <tr
+                            key={`${aw.player_id}-${rk}`}
+                            className={aw.is_user ? "!bg-[#173d59] ring-1 ring-inset ring-[#ffd700]" : ""}
+                          >
+                            <td className={`py-2.5 px-3 font-num ${medalCls}`}>#{rk}</td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={() => onOpenProfile && aw.player_id && onOpenProfile(aw.player_id)}
+                                  className="text-white font-semibold hover:text-[#ffd700] hover:underline cursor-pointer text-left"
+                                >
+                                  {aw.tagged_name || aw.player_name}
+                                </button>
+                                {aw.is_user && (
+                                  <span className="rounded bg-[#38b6ff] text-[#0c1622] px-1.5 text-[9px] font-bold">
+                                    VOCÊ
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{aw.region}</td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center gap-2">
+                                <LegendAvatar src={aw.portrait} name={aw.main_legend} size="xs" borderColor="#38b6ff" />
+                                <span className="text-white">{aw.main_legend}</span>
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <OvrBadge ovr={aw.overall} size="sm" />
+                            </td>
+                            <td className="py-2.5 px-3 font-num">
+                              <span className="text-[#ffd700]">{aw.peak_elo_1v1}</span>
+                              <span className="text-[#6f8ba6]"> / {aw.peak_elo_2v2}</span>
+                            </td>
+                            <td className="py-2.5 px-3 text-[#b4c8db] max-w-xs truncate" title={aw.highlight_text}>
+                              {aw.highlight_text}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-num">
+                              <span
+                                className={`inline-block rounded-md px-2.5 py-1 font-extrabold ${
+                                  rk === 1
+                                    ? "bg-[#ffd700] text-[#0c1622]"
+                                    : rk <= 5
+                                      ? "bg-[#1b3654] border border-[#38b6ff] text-[#7ae4e7]"
+                                      : "bg-[#221938] border border-[#8e5be0] text-[#d8b4fe]"
+                                }`}
+                              >
+                                {Number(aw.rating_score || 1).toFixed(2)}
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </>
+              )}
+            </div>
+          ) : tab === "orgs" ? (
             <table className="w-full text-left text-xs corehalla-table">
               <thead>
                 <tr>
@@ -1043,12 +1545,27 @@ export function RankingsPage({
                           {p.is_user ? (
                             <span className="rounded bg-[#38b6ff] text-[#0c1622] px-1.5 text-[9px]">VOCÊ</span>
                           ) : null}
+                          {p.career_phase === "prime" && (
+                            <span title="NO PRIME" className="text-[11px]">
+                              🔥
+                            </span>
+                          )}
+                          {p.career_phase === "slump" && (
+                            <span title="EM SLUMP" className="text-[11px]">
+                              ❄️
+                            </span>
+                          )}
                         </div>
-                        {p.org_name && (
-                          <div className="text-[10px] mt-0.5" style={{ color: p.org_color || "#7ae4e7" }}>
-                            {p.org_name}
-                          </div>
-                        )}
+                        <div className="flex items-center gap-2 text-[10px] mt-0.5">
+                          {p.org_name && (
+                            <span style={{ color: p.org_color || "#7ae4e7" }}>{p.org_name}</span>
+                          )}
+                          {p.age ? (
+                            <span className="text-[#7c97b0] font-num">
+                              {p.age}a{p.lan_factor ? ` • LAN ${p.lan_factor}` : ""}
+                            </span>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 font-num text-[#7ae4e7]">{p.region}</td>
                       <td className="py-2.5 px-3">

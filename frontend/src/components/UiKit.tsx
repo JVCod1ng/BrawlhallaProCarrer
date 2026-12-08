@@ -202,7 +202,6 @@ export function LegendAvatar({
 
 export function RankBanner({ rankInfo, compact = false }: { rankInfo?: RankTierInfo; compact?: boolean }) {
   if (!rankInfo) return null;
-  const chains = rankInfo.chain_count || 0;
   return (
     <div className={`relative inline-flex items-center justify-center ${compact ? "w-24 h-36" : "w-44 h-64"}`}>
       <img
@@ -210,30 +209,6 @@ export function RankBanner({ rankInfo, compact = false }: { rankInfo?: RankTierI
         alt={`${rankInfo.tier_pt} ${rankInfo.sub_roman}`}
         className="max-w-full max-h-full object-contain drop-shadow-[0_6px_12px_rgba(0,0,0,0.65)]"
       />
-      {chains > 0 && (
-        <div
-          className="absolute left-0 right-0 flex justify-center pointer-events-none"
-          style={{ bottom: compact ? "24%" : "23%" }}
-        >
-          {Array.from({ length: chains }).map((_, idx) => {
-            const img =
-              idx === 0
-                ? "/assets/sprites/startchain_2.png"
-                : idx === chains - 1
-                  ? "/assets/sprites/endchain_2.png"
-                  : "/assets/sprites/connectchain_2.png";
-            return (
-              <img
-                key={idx}
-                src={img}
-                alt=""
-                className={compact ? "w-4 h-4 -ml-1.5 first:ml-0" : "w-7 h-7 -ml-3 first:ml-0"}
-                style={{ filter: "drop-shadow(1px 2px 2px rgba(0,0,0,0.85))" }}
-              />
-            );
-          })}
-        </div>
-      )}
     </div>
   );
 }

@@ -56,35 +56,40 @@ def perform_weekly_training(conn: sqlite3.Connection, career_id: int, focus: str
         + (upgrades.get("stream_studio", 0.0) / 100.0)
         + (upgrades.get("media_documentary_crew", 0.0) / 100.0)
     )
+    ergo_discount = 2 if "ergonomic_chair_setup" in upgrades else 0
+    ergo_rest_bonus = int(upgrades.get("ergonomic_chair_setup", 0.0)) if "ergonomic_chair_setup" in upgrades else 0
+    leg_train_xp = 45 if "keyboard_rapid_trigger" in upgrades else 40
 
     energy = career["energy"]
     fatigue_factor = 0.60 if energy < 35 else 1.0
     changes: dict = {}
 
     if focus == "mechanics":
-        if energy < 18:
-            raise ValueError("Energia muito baixa (mínimo 18%)! Tire um dia de Descanso para recuperar.")
+        cost_e = max(8, 18 - ergo_discount)
+        if energy < cost_e:
+            raise ValueError(f"Energia muito baixa (mínimo {cost_e}%)! Tire um dia de Descanso para recuperar.")
         xp_map = {
-            "neutral": round(random.uniform(22.0, 30.0) * mech_mult * fatigue_factor, 1),
-            "punish": round(random.uniform(20.0, 28.0) * mech_mult * fatigue_factor, 1),
-            "edgeguard": round(random.uniform(16.0, 24.0) * mech_mult * fatigue_factor, 1),
+            "neutral": round(random.uniform(10.0, 15.0) * mech_mult * fatigue_factor, 1),
+            "punish": round(random.uniform(9.0, 14.0) * mech_mult * fatigue_factor, 1),
+            "edgeguard": round(random.uniform(8.0, 12.0) * mech_mult * fatigue_factor, 1),
         }
         stat_res = award_player_stat_xp(conn, user["id"], xp_map)
-        leg_xp = award_legend_xp(conn, career_id, user["id"], user["main_legend"], xp_gain=40, count_game=False, won=False)
+        leg_xp = award_legend_xp(conn, career_id, user["id"], user["main_legend"], xp_gain=leg_train_xp, count_game=False, won=False)
         conn.execute("UPDATE players SET form = MIN(99, form + 1) WHERE id = ?", (user["id"],))
-        conn.execute("UPDATE careers SET energy = MAX(5, energy - 18), training_done_this_week = 1 WHERE id = ?", (career_id,))
+        conn.execute("UPDATE careers SET energy = MAX(5, energy - ?), training_done_this_week = 1 WHERE id = ?", (cost_e, career_id))
         changes = {
             **stat_res["points_gained"],
             "points_gained": stat_res["points_gained"],
             "xp_added": stat_res["xp_added"],
             "legend_xp": leg_xp,
-            "energy": -18,
+            "energy": -cost_e,
             "new_overall": stat_res["new_overall"],
         }
 
     elif focus == "scrims_2v2":
-        if energy < 16:
-            raise ValueError("Energia muito baixa (mínimo 16%)! Tire um dia de Descanso.")
+        cost_e = max(8, 16 - ergo_discount)
+        if energy < cost_e:
+            raise ValueError(f"Energia muito baixa (mínimo {cost_e}%)! Tire um dia de Descanso.")
         duo_row = conn.execute(
             """
             SELECT d.id, p.organization_id AS partner_org
@@ -102,8 +107,8 @@ def perform_weekly_training(conn: sqlite3.Connection, career_id: int, focus: str
         same_org_mult = 1.40 if same_org_duo else 1.0
 
         xp_map = {
-            "teamplay": round(random.uniform(24.0, 32.0) * all_train_mult * fatigue_factor, 1),
-            "neutral": round(random.uniform(14.0, 22.0) * all_train_mult * fatigue_factor, 1),
+            "teamplay": round(random.uniform(11.0, 16.0) * all_train_mult * fatigue_factor, 1),
+            "neutral": round(random.uniform(7.0, 11.0) * all_train_mult * fatigue_factor, 1),
         }
         stat_res = award_player_stat_xp(conn, user["id"], xp_map)
         chem_gain = max(2, round(random.uniform(2.0, 4.0) * chem_mult * same_org_mult))
@@ -113,32 +118,33 @@ def perform_weekly_training(conn: sqlite3.Connection, career_id: int, focus: str
                 "UPDATE duos SET chemistry = MIN(100, chemistry + ?) WHERE id = ?",
                 (chem_gain, duo_row["id"]),
             )
-        conn.execute("UPDATE careers SET energy = MAX(5, energy - 16), training_done_this_week = 1 WHERE id = ?", (career_id,))
+        conn.execute("UPDATE careers SET energy = MAX(5, energy - ?), training_done_this_week = 1 WHERE id = ?", (cost_e, career_id))
         changes = {
             **stat_res["points_gained"],
             "points_gained": stat_res["points_gained"],
             "xp_added": stat_res["xp_added"],
             "duo_chemistry": chem_gain,
-            "energy": -16,
+            "energy": -cost_e,
             "new_overall": stat_res["new_overall"],
         }
 
     elif focus == "vod_review":
-        if energy < 10:
-            raise ValueError("Energia muito baixa (mínimo 10%)! Tire um dia de Descanso.")
+        cost_e = max(6, 10 - ergo_discount)
+        if energy < cost_e:
+            raise ValueError(f"Energia muito baixa (mínimo {cost_e}%)! Tire um dia de Descanso.")
         xp_map = {
-            "mental": round(random.uniform(24.0, 32.0) * all_train_mult, 1),
-            "edgeguard": round(random.uniform(16.0, 24.0) * all_train_mult, 1),
+            "mental": round(random.uniform(11.0, 16.0) * all_train_mult, 1),
+            "edgeguard": round(random.uniform(8.0, 12.0) * all_train_mult, 1),
         }
         stat_res = award_player_stat_xp(conn, user["id"], xp_map)
         conn.execute("UPDATE players SET form = MIN(99, form + 2) WHERE id = ?", (user["id"],))
-        conn.execute("UPDATE careers SET energy = MAX(5, energy - 10), morale = MIN(100, morale + 2), training_done_this_week = 1 WHERE id = ?", (career_id,))
+        conn.execute("UPDATE careers SET energy = MAX(5, energy - ?), morale = MIN(100, morale + 2), training_done_this_week = 1 WHERE id = ?", (cost_e, career_id))
         changes = {
             **stat_res["points_gained"],
             "points_gained": stat_res["points_gained"],
             "xp_added": stat_res["xp_added"],
             "morale": 2,
-            "energy": -10,
+            "energy": -cost_e,
             "new_overall": stat_res["new_overall"],
         }
 
@@ -160,7 +166,7 @@ def perform_weekly_training(conn: sqlite3.Connection, career_id: int, focus: str
     elif focus == "rest":
         from app.engine.relationships import get_zattana_energy_bonus
         z_rest_bonus = get_zattana_energy_bonus(conn, career_id)["rest_bonus"]
-        rest_gain = 32 + z_rest_bonus
+        rest_gain = 32 + z_rest_bonus + ergo_rest_bonus
         conn.execute(
             """
             UPDATE careers
@@ -171,6 +177,11 @@ def perform_weekly_training(conn: sqlite3.Connection, career_id: int, focus: str
             (rest_gain, career_id),
         )
         conn.execute("UPDATE players SET form = MIN(99, form + 2) WHERE id = ?", (user["id"],))
+        # Resting snaps the user out of a competitive Slump!
+        conn.execute(
+            "UPDATE players SET career_phase = 'normal', phase_weeks_left = 0 WHERE id = ? AND career_phase = 'slump'",
+            (user["id"],),
+        )
         changes = {"energy": rest_gain, "morale": 8, "form": 2}
     else:
         raise ValueError(f"Foco de treino inválido: {focus}")
@@ -207,6 +218,17 @@ def evaluate_duo_invite(
     ).fetchone()
     if not target:
         raise ValueError("Jogador alvo não encontrado")
+
+    from app.engine.season import assert_same_active_server, effective_player_region
+    try:
+        assert_same_active_server(career, target)
+    except ValueError as srv_exc:
+        return {
+            "accepted": False,
+            "same_server_blocked": True,
+            "target_region": effective_player_region(target),
+            "reason": str(srv_exc),
+        }
 
     ovr_gap = target["overall"] - user["overall"]
     same_org = bool(user["organization_id"] and user["organization_id"] == target["organization_id"])
@@ -397,6 +419,20 @@ def respond_inbox_message(conn: sqlite3.Connection, career_id: int, message_id: 
                 event_key=payload.get("event_key"),
             )
             return {"status": "declined", "category": "tournament_invite", "mode": mode, "tournament_id": tid}
+        if msg["category"] == "super_org_buyout":
+            from app.engine.org_manager import get_user_org_row
+            u_org = get_user_org_row(conn, career_id)
+            if u_org:
+                conn.execute(
+                    "UPDATE organizations SET prestige = MIN(99, prestige + 3) WHERE id = ?",
+                    (u_org["id"],),
+                )
+            p_name = payload.get("player_name", "seu craque")
+            return {
+                "status": "declined",
+                "category": "super_org_buyout",
+                "message": f"Você recusou a investida milionária e segurou {p_name} no elenco (+3 Prestígio para sua ORG)!",
+            }
         return {"status": "declined"}
 
     if action != "accept":
@@ -513,6 +549,189 @@ def respond_inbox_message(conn: sqlite3.Connection, career_id: int, message_id: 
         conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE id = ?", (message_id,))
         return {"status": "accepted", "category": "friend_2v2_invite", "series_id": sid}
 
+    elif msg["category"] == "fan_friend_request":
+        from app.engine.profiles import add_friend
+
+        pid = int(payload.get("player_id") or 0)
+        if not pid:
+            conn.execute("UPDATE inbox_messages SET status = 'expired' WHERE id = ?", (message_id,))
+            raise ValueError("Este pedido de amizade expirou.")
+        try:
+            f_res = add_friend(conn, career_id, pid)
+        except ValueError:
+            f_res = {"found_regen": False, "message": "Jogador já estava na sua lista de amigos."}
+        conn.execute(
+            "UPDATE careers SET fanbase = fanbase + 60, updated_at = ? WHERE id = ?",
+            (now, career_id),
+        )
+        conn.execute(
+            "UPDATE creator_profiles SET yt_subs = yt_subs + 25, twitch_followers = twitch_followers + 20, updated_at = ? WHERE career_id = ?",
+            (now, career_id),
+        )
+        conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE id = ?", (message_id,))
+        return {
+            "status": "accepted",
+            "category": "fan_friend_request",
+            "found_regen": bool(f_res.get("found_regen")),
+            "message": f_res.get("message") or f"{payload.get('player_name', 'Fã')} agora está na sua Lista de Amigos (+60 Fãs)!",
+        }
+
+    elif msg["category"] == "org_player_application":
+        from app.engine.org_manager import STRUCTURE_PILLARS, get_user_org_row
+
+        org = get_user_org_row(conn, career_id)
+        if not org:
+            raise ValueError("Você precisa ter sua própria ORG ativa para contratar este candidato.")
+        pid = int(payload.get("player_id") or 0)
+        target = conn.execute(
+            "SELECT id, name, overall, potential, organization_id, is_retired_legend FROM players WHERE id = ? AND career_id = ? AND is_user = 0",
+            (pid, career_id),
+        ).fetchone()
+        if not target or target["is_retired_legend"]:
+            conn.execute("UPDATE inbox_messages SET status = 'expired' WHERE id = ?", (message_id,))
+            raise ValueError("Este candidato não está mais disponível no mercado.")
+        if target["organization_id"] == org["id"]:
+            conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE id = ?", (message_id,))
+            return {"status": "accepted", "category": "org_player_application", "message": f"{target['name']} já faz parte da sua ORG!"}
+
+        fac = max(1, min(8, int(org["facility_level"] or 1)))
+        cap = STRUCTURE_PILLARS["facility"]["roster_caps"][fac]
+        curr_npcs = conn.execute(
+            "SELECT COUNT(*) FROM players WHERE career_id = ? AND organization_id = ? AND is_user = 0",
+            (career_id, org["id"]),
+        ).fetchone()[0]
+        if curr_npcs + 1 >= cap:
+            raise ValueError(
+                f"Limite de elenco atingido ({curr_npcs + 1}/{cap}). Evolua 'Sede & Gaming House' para contratar {target['name']}!"
+            )
+
+        disc_bonus = float(payload.get("discounted_signing_bonus") or 1200.0)
+        weekly_sal = float(payload.get("weekly_salary") or 900.0)
+        if float(career["cash"] or 0.0) < disc_bonus:
+            raise ValueError(f"Saldo insuficiente! Luvas com 50% OFF custam USD {disc_bonus:,.0f}.")
+
+        wks = 16
+        cut = 15
+        conn.execute(
+            "UPDATE contracts SET status = 'terminated' WHERE career_id = ? AND player_id = ? AND status = 'active'",
+            (career_id, target["id"]),
+        )
+        conn.execute(
+            """
+            INSERT INTO contracts (
+                career_id, player_id, organization_id, weekly_salary, signing_bonus,
+                prize_cut_pct, training_bonus_pct, weeks_total, weeks_remaining, goal_description, status,
+                org_revenue_generated, org_cost_paid, camp_auto_enroll, renewal_alert_sent, potential_growth_org
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 0.0, ?, 1, 0, 0)
+            """,
+            (
+                career_id, target["id"], org["id"], weekly_sal, disc_bonus,
+                cut, org["training_bonus_pct"], wks, wks,
+                f"Representar {org['name']} em Camps 1v1 e 2v2",
+                disc_bonus,
+            ),
+        )
+        conn.execute("UPDATE players SET organization_id = ? WHERE id = ?", (org["id"], target["id"]))
+        conn.execute("UPDATE careers SET cash = ROUND(cash - ?, 2), updated_at = ? WHERE id = ?", (disc_bonus, now, career_id))
+        conn.execute(
+            """
+            INSERT INTO org_finance_logs (
+                career_id, organization_id, season, week, event_date,
+                salary_expense, net_cashflow, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                career_id, org["id"], career["season"], career["week"], career["career_date"],
+                disc_bonus, -disc_bonus,
+                f"Candidatura Aceita (50% OFF): {target['name']} ({target['overall']} OVR)",
+                now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO news_feed (career_id, season, week, event_date, headline, summary, tag, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'SIGNING', ?)
+            """,
+            (
+                career_id, career["season"], career["week"], career["career_date"],
+                f"REFORÇO DE PESO: {target['name']} ({target['overall']} OVR) fecha com a {org['name']}!",
+                f"O pro player se candidatou pela fama da ORG e assinou por {wks} semanas com 50% OFF nas luvas (USD {disc_bonus:,.0f})!",
+                now,
+            ),
+        )
+        conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE id = ?", (message_id,))
+        return {
+            "status": "accepted",
+            "category": "org_player_application",
+            "player_name": target["name"],
+            "message": f"{target['name']} ({target['overall']} OVR) assinou com a {org['name']} por USD {disc_bonus:,.0f} (50% OFF)!",
+        }
+
+    elif msg["category"] == "super_org_buyout":
+        from app.engine.org_manager import get_user_org_row
+
+        org = get_user_org_row(conn, career_id)
+        if not org:
+            conn.execute("UPDATE inbox_messages SET status = 'expired' WHERE id = ?", (message_id,))
+            raise ValueError("Você não possui uma ORG ativa.")
+        pid = int(payload.get("player_id") or 0)
+        buyer_id = int(payload.get("buyer_org_id") or 0)
+        buyer_name = str(payload.get("buyer_org_name") or "Super-ORG")
+        buyout_usd = float(payload.get("buyout_usd") or 20000.0)
+        target = conn.execute(
+            "SELECT id, name, overall, organization_id FROM players WHERE id = ? AND career_id = ? AND is_user = 0",
+            (pid, career_id),
+        ).fetchone()
+        if not target or target["organization_id"] != org["id"]:
+            conn.execute("UPDATE inbox_messages SET status = 'expired' WHERE id = ?", (message_id,))
+            raise ValueError("Este jogador não está mais no elenco da sua ORG.")
+
+        conn.execute(
+            "UPDATE contracts SET status = 'terminated' WHERE career_id = ? AND player_id = ? AND status = 'active'",
+            (career_id, target["id"]),
+        )
+        conn.execute(
+            "UPDATE players SET organization_id = ?, bootcamp_region = NULL, bootcamp_weeks_remaining = 0 WHERE id = ?",
+            (buyer_id if buyer_id else None, target["id"]),
+        )
+        conn.execute(
+            "UPDATE careers SET cash = ROUND(cash + ?, 2), updated_at = ? WHERE id = ?",
+            (buyout_usd, now, career_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO org_finance_logs (
+                career_id, organization_id, season, week, event_date,
+                prize_cut_revenue, net_cashflow, note, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                career_id, org["id"], career["season"], career["week"], career["career_date"],
+                buyout_usd, buyout_usd,
+                f"Venda (Multa Super-ORG): {target['name']} → {buyer_name}",
+                now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO news_feed (career_id, season, week, event_date, headline, summary, tag, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'TRANSFERÊNCIA', ?)
+            """,
+            (
+                career_id, career["season"], career["week"], career["career_date"],
+                f"💣 TRANSFERÊNCIA MILIONÁRIA: {buyer_name} compra {target['name']} da {org['name']} por USD {buyout_usd:,.0f}!",
+                f"A venda garantiu caixa histórico de USD {buyout_usd:,.0f} à vista para a {org['name']} reinvestir no elenco.",
+                now,
+            ),
+        )
+        conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE id = ?", (message_id,))
+        return {
+            "status": "accepted",
+            "category": "super_org_buyout",
+            "buyout_usd": buyout_usd,
+            "message": f"Venda concluída! {target['name']} foi para a {buyer_name} e sua ORG embolsou USD {buyout_usd:,.0f}!",
+        }
+
     conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE id = ?", (message_id,))
     return {"status": "accepted", "category": msg["category"]}
 
@@ -547,8 +766,64 @@ def purchase_upgrade(conn: sqlite3.Connection, career_id: int, upgrade_id: int) 
             "UPDATE players SET neutral = MIN(99, neutral + ?), edgeguard = MIN(99, edgeguard + ?) WHERE id = ?",
             (val, val, user_id),
         )
+    elif et == "fiber_rig_boost":
+        conn.execute(
+            "UPDATE players SET punish = MIN(99, punish + 2), neutral = MIN(99, neutral + 1) WHERE id = ?",
+            (user_id,),
+        )
     elif et == "energy_and_mental":
-        conn.execute("UPDATE players SET mental = MIN(99, mental + 3) WHERE id = ?", (user_id,))
+        conn.execute(
+            "UPDATE players SET mental = MIN(99, mental + 3), lan_factor = MIN(99, COALESCE(lan_factor, 75) + 4) WHERE id = ?",
+            (user_id,),
+        )
+    elif et == "chemistry_gain_pct":
+        conn.execute("UPDATE players SET teamplay = MIN(99, teamplay + 2) WHERE id = ?", (user_id,))
+    elif et == "stat_boost_edge_punish":
+        conn.execute(
+            "UPDATE players SET edgeguard = MIN(99, edgeguard + 3), punish = MIN(99, punish + 2) WHERE id = ?",
+            (user_id,),
+        )
+    elif et == "lan_prep_boost":
+        conn.execute(
+            """
+            UPDATE players
+            SET lan_factor = MIN(99, COALESCE(lan_factor, 75) + 8),
+                mental = MIN(99, mental + 2),
+                neutral = MIN(99, neutral + 2)
+            WHERE id = ?
+            """,
+            (user_id,),
+        )
+    elif et == "signature_line_boost":
+        conn.execute(
+            "UPDATE careers SET fanbase = fanbase + 1500, reputation = MIN(100, reputation + 5), morale = MIN(100, morale + 5) WHERE id = ?",
+            (career_id,),
+        )
+    elif et in ("luxury_penthouse_boost", "luxury_house_boost"):
+        fans_add = 2500 if et == "luxury_penthouse_boost" else 1200
+        conn.execute(
+            """
+            UPDATE players
+            SET neutral = MIN(99, neutral + 2), punish = MIN(99, punish + 2),
+                edgeguard = MIN(99, edgeguard + 2), mental = MIN(99, mental + 2),
+                teamplay = MIN(99, teamplay + 2)
+            WHERE id = ?
+            """,
+            (user_id,),
+        )
+        conn.execute(
+            "UPDATE careers SET fanbase = fanbase + ?, morale = MIN(100, morale + 10) WHERE id = ?",
+            (fans_add, career_id),
+        )
+    elif et == "supercar_prestige_boost":
+        conn.execute(
+            "UPDATE players SET lan_factor = MIN(99, COALESCE(lan_factor, 75) + 6) WHERE id = ?",
+            (user_id,),
+        )
+        conn.execute(
+            "UPDATE careers SET fanbase = fanbase + 12000, reputation = MIN(100, reputation + 15) WHERE id = ?",
+            (career_id,),
+        )
     elif et == "stat_boost_bootcamp":
         conn.execute(
             "UPDATE players SET neutral = MIN(99, neutral + ?), punish = MIN(99, punish + ?), teamplay = MIN(99, teamplay + ?) WHERE id = ?",
@@ -564,18 +839,6 @@ def purchase_upgrade(conn: sqlite3.Connection, career_id: int, upgrade_id: int) 
             "UPDATE players SET edgeguard = MIN(99, edgeguard + 3), mental = MIN(99, mental + 2) WHERE id = ?",
             (user_id,),
         )
-    elif et == "luxury_house_boost":
-        conn.execute(
-            """
-            UPDATE players
-            SET neutral = MIN(99, neutral + 2), punish = MIN(99, punish + 2),
-                edgeguard = MIN(99, edgeguard + 2), mental = MIN(99, mental + 2),
-                teamplay = MIN(99, teamplay + 2)
-            WHERE id = ?
-            """,
-            (user_id,),
-        )
-        conn.execute("UPDATE careers SET fanbase = fanbase + 1200, morale = MIN(100, morale + 10) WHERE id = ?", (career_id,))
     elif et == "media_crew_boost":
         conn.execute(
             "UPDATE careers SET fanbase = fanbase + 4500, reputation = MIN(100, reputation + 12) WHERE id = ?",

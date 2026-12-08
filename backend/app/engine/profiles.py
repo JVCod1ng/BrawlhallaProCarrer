@@ -594,18 +594,25 @@ def add_friend(conn: sqlite3.Connection, career_id: int, target_player_id: int) 
         (career_id, target_player_id, 2 if (same_org or has_duo or is_secret_target) else 1, iso_date, iso_date),
     )
     protocol_active = on_secret_character_befriended(conn, career_id, target_player_id)
+    is_regen = bool(target["is_newgen"] if "is_newgen" in target.keys() else 0)
+    if protocol_active:
+        msg = f"{target['name']} aceitou seu pedido de amizade! Você desbloqueou o Chat Privado com ela no Perfil dela! ✨"
+    elif is_regen:
+        msg = (
+            f"✨ Você encontrou um Regen! {target['name']} ({target['region']}) aceitou sua amizade — "
+            f"uma joia rara gerada pela nova geração do circuito!"
+        )
+    else:
+        msg = (
+            f"{target['name']} aceitou seu pedido de amizade! "
+            f"Agora aparece na sua Lista de Amigos (com +12 Sinergia em duplas 2v2 e convites ocasionais para jogar!)."
+        )
     return {
         "accepted": True,
         "player_id": target_player_id,
         "player_name": target["name"],
-        "reason": (
-            f"{target['name']} aceitou seu pedido de amizade! "
-            + (
-                "Você desbloqueou o Chat Privado com ela no Perfil dela! ✨"
-                if protocol_active
-                else "Agora aparece na sua Lista de Amigos (com +12 Sinergia em duplas 2v2 e convites ocasionais para jogar!)."
-            )
-        ),
+        "found_regen": is_regen,
+        "reason": msg,
     }
 
 
@@ -965,27 +972,40 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
                     }
                 )
 
-    # Legend Mastery
+    # Legend Mastery (Full validated Top 5 Mains with live XP progress bars for ALL players!)
     if p["is_user"]:
         legend_mastery = list_player_legend_xp(conn, p["id"], limit=8)
     else:
+        from app.data.top_legends import format_top_legends_for_profile
+        raw_top5 = format_top_legends_for_profile(
+            p["top_legends_json"] if "top_legends_json" in p.keys() else None,
+            p["main_legend"],
+            int(p["main_legend_level"] or 15),
+            int(p["main_legend_xp"] or 0) if "main_legend_xp" in p.keys() else 0,
+            secondary_legend=p["secondary_legend"],
+            secondary_level=int(p["secondary_legend_level"] or 10),
+            overall=int(p["overall"] or 70),
+            seed_val=int(p["brawlhalla_id"] or p["id"]),
+        )
         legend_mastery = [
             {
-                "legend_name": p["main_legend"],
-                "level": int(p["main_legend_level"] or 20),
-                "portrait_url": resolve_player_portrait(p["main_legend"], p["equipped_skin_id"]),
-                "is_gold": int(p["main_legend_level"] or 0) >= 100,
+                "legend_name": it["legend_name"],
+                "level": it["level"],
+                "xp": it["xp"],
+                "next_level_xp": it["next_level_xp"],
+                "progress_pct": it["progress_pct"],
+                "weapon1": it["weapon1"],
+                "weapon2": it["weapon2"],
+                "is_main": it["is_main"],
+                "portrait_url": (
+                    resolve_player_portrait(it["legend_name"], p["equipped_skin_id"])
+                    if it["is_main"]
+                    else it["portrait"]
+                ),
+                "is_gold": it["is_lv100"],
             }
+            for it in raw_top5
         ]
-        if p["secondary_legend"] and p["secondary_legend"] != p["main_legend"]:
-            legend_mastery.append(
-                {
-                    "legend_name": p["secondary_legend"],
-                    "level": int(p["secondary_legend_level"] or 12),
-                    "portrait_url": legend_portrait_url(p["secondary_legend"]),
-                    "is_gold": int(p["secondary_legend_level"] or 0) >= 100,
-                }
-            )
 
     # Recent completed matches involving this player
     recent_s = conn.execute(
@@ -1052,10 +1072,13 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
         ).fetchone()
 
         from app.engine.org_manager import estimate_player_contract_terms
+        from app.engine.season import _effective_user_region, effective_player_region
         terms = estimate_player_contract_terms(int(p["overall"]), int(p["potential"]))
         buyout = round(terms["weekly_salary"] * 3.0, 0) if p["organization_id"] else 0.0
         locked_originals = bool(p["is_retired_legend"] or p["org_is_originals"])
         in_user_org = bool(user_org and p["organization_id"] == user_org["id"])
+        u_srv = _effective_user_region(career)
+        p_srv = effective_player_region(p)
 
         relationship = {
             "is_friend": bool(f_row),
@@ -1063,6 +1086,9 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
             "is_online_today": bool(f_row["is_online_today"]) if f_row else False,
             "status_text": f_row["status_text"] if f_row else "Não adicionado",
             "wants_2v2_today": bool(f_row["wants_2v2_today"]) if f_row else False,
+            "same_active_server": bool(u_srv == p_srv),
+            "user_active_server": u_srv,
+            "player_active_server": p_srv,
             "user_owns_org": bool(user_org),
             "user_org_name": user_org["name"] if user_org else None,
             "in_user_org": in_user_org,
@@ -1092,12 +1118,24 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
     # IMPORTANT: Notice we intentionally omit `elo_2v2_individual` here —
     # Individual 2v2 ELO is shown ONLY in the Post-Match Summary per user specification!
     skin_meta = skin_metadata_for_legend(p["main_legend"], p["equipped_skin_id"])
+    from app.engine.longevity import format_career_phase, format_lan_badge, get_rivalry_info, list_career_rivalries
+    p_keys = p.keys()
+    lan_val = int(p["lan_factor"] or 75) if "lan_factor" in p_keys else 75
+    phase_val = str(p["career_phase"] or "normal") if "career_phase" in p_keys else "normal"
+    phase_wks = int(p["phase_weeks_left"] or 0) if "phase_weeks_left" in p_keys else 0
     player_card = {
         "id": p["id"],
         "name": p["name"],
         "tagged_name": format_tagged_name(p["name"], p["org_name"], p["org_tag"]),
         "is_user": bool(p["is_user"]),
         "is_retired_legend": bool(p["is_retired_legend"]),
+        "age": int(p["age"] or 19) if "age" in p_keys else 19,
+        "is_newgen": bool(p["is_newgen"]) if "is_newgen" in p_keys else False,
+        "spawned_year": p["spawned_year"] if "spawned_year" in p_keys else None,
+        "lan_factor": lan_val,
+        "lan_badge": format_lan_badge(lan_val),
+        "career_phase": phase_val,
+        "career_phase_info": format_career_phase(phase_val, phase_wks),
         "region": p["region"],
         "bootcamp_region": p["bootcamp_region"],
         "bootcamp_weeks_remaining": int(p["bootcamp_weeks_remaining"] or 0),
@@ -1226,6 +1264,11 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
             "total_skins": len(SKINS_CATALOG),
         }
 
+    from app.engine.awards import get_player_hltv_awards
+    hltv_awards = get_player_hltv_awards(conn, career_id, p["id"])
+    rivalry_h2h = get_rivalry_info(conn, career_id, p["id"]) if not p["is_user"] else None
+    user_rivalries = list_career_rivalries(conn, career_id, only_official=False, limit=12) if p["is_user"] else []
+
     return {
         "player": player_card,
         "career_stats": (
@@ -1242,6 +1285,9 @@ def get_player_profile(conn: sqlite3.Connection, career_id: int, player_id: int)
         "duos": duos_out,
         "trophies": trophies_out,
         "official_titles": official_titles,
+        "hltv_awards": hltv_awards,
+        "rivalry_h2h": rivalry_h2h,
+        "rivalries": user_rivalries,
         "legend_mastery": legend_mastery,
         "recent_matches": recent_matches,
         "relationship": relationship,

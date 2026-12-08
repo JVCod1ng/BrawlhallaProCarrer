@@ -128,6 +128,7 @@ def get_rankings(
     tier: Optional[str] = Query(default=None),
     search: Optional[str] = Query(default=None),
     retired_only: bool = Query(default=False),
+    newgen_only: bool = Query(default=False),
     sort_by: str = Query(default="elo_1v1"),
     sort_by_2v2: str = Query(default="elo_2v2"),
     page: int = Query(default=1, ge=1),
@@ -193,6 +194,8 @@ def get_rankings(
             params.extend([like, like, like])
         if retired_only:
             clauses.append("p.is_retired_legend = 1")
+        if newgen_only:
+            clauses.append("p.is_newgen = 1")
 
         where_sql = " AND ".join(clauses)
 
@@ -1032,8 +1035,8 @@ def dismiss_friend_invite_endpoint(career_id: int, target_player_id: int) -> dic
 def play_2v2_with_friend_endpoint(career_id: int, target_player_id: int) -> dict:
     with get_conn() as conn:
         try:
-            dismiss_friend_invite(conn, career_id, target_player_id, inbox_status="accepted")
             sid = create_ranked_series(conn, career_id, mode="2v2", best_of=1, partner_id=target_player_id)
+            dismiss_friend_invite(conn, career_id, target_player_id, inbox_status="accepted")
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "series_id": sid, "mode": "2v2"}
@@ -1299,3 +1302,155 @@ def respond_inbox_endpoint(career_id: int, message_id: int, req: InboxRespondReq
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, **res}
+
+
+@router.get("/awards")
+def get_season_awards_endpoint(
+    career_id: int,
+    split_key: Optional[str] = Query(default=None),
+) -> dict:
+    """Returns Semi-Annual Top 20 HLTV Awards (all finalized ceremonies + live semester race projection!)."""
+    from app.engine.awards import list_career_season_awards
+    with get_conn() as conn:
+        try:
+            return list_career_season_awards(conn, career_id, split_key=split_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.get("/hall-of-fame")
+def get_hall_of_fame_endpoint(
+    career_id: int,
+    category: Optional[str] = Query(default=None),
+) -> dict:
+    """Returns Career Hall of Fame, Year-by-Year Era Timeline, Retired Legends Wall, Newgens & Rivalries!"""
+    from app.engine.longevity import get_hall_of_fame_timeline
+    with get_conn() as conn:
+        return get_hall_of_fame_timeline(conn, career_id, category=category)
+
+
+@router.get("/rivalries")
+def get_rivalries_endpoint(
+    career_id: int,
+    only_official: bool = Query(default=False),
+) -> dict:
+    from app.engine.longevity import list_career_rivalries
+    with get_conn() as conn:
+        return {"rivalries": list_career_rivalries(conn, career_id, only_official=only_official, limit=25)}
+
+
+class PressAnswerRequest(BaseModel):
+    style: str  # "humble" | "confident" | "trashtalk"
+
+
+@router.get("/press-conferences/pending")
+def get_pending_press_conference_endpoint(career_id: int) -> dict:
+    from app.engine.press_conference import get_pending_press_conference
+    with get_conn() as conn:
+        return {"press_conference": get_pending_press_conference(conn, career_id)}
+
+
+@router.post("/press-conferences/{pc_id}/answer")
+def answer_press_conference_endpoint(career_id: int, pc_id: int, req: PressAnswerRequest) -> dict:
+    from app.engine.press_conference import answer_press_conference
+    with get_conn() as conn:
+        try:
+            return answer_press_conference(conn, career_id, pc_id, req.style)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+class CreatorChannelNameRequest(BaseModel):
+    channel_name: str
+
+
+class CreatorVideoRequest(BaseModel):
+    content_type: str
+    custom_title: Optional[str] = None
+
+
+class CreatorStreamRequest(BaseModel):
+    stream_type: str
+    custom_title: Optional[str] = None
+
+
+class CreatorDiscordRequest(BaseModel):
+    discord_name: Optional[str] = None
+
+
+class CreatorDiscordEventRequest(BaseModel):
+    event_type: str
+
+
+class CreatorUpgradeRequest(BaseModel):
+    upgrade_key: str
+
+
+@router.get("/creator")
+def get_creator_dashboard_endpoint(career_id: int) -> dict:
+    from app.engine.content_creator import get_creator_dashboard
+    with get_conn() as conn:
+        try:
+            return get_creator_dashboard(conn, career_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/creator/channel-name")
+def rename_creator_channel_endpoint(career_id: int, req: CreatorChannelNameRequest) -> dict:
+    from app.engine.content_creator import rename_creator_channel
+    with get_conn() as conn:
+        try:
+            return rename_creator_channel(conn, career_id, req.channel_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/creator/video")
+def publish_youtube_video_endpoint(career_id: int, req: CreatorVideoRequest) -> dict:
+    from app.engine.content_creator import publish_youtube_video
+    with get_conn() as conn:
+        try:
+            return publish_youtube_video(conn, career_id, req.content_type, custom_title=req.custom_title)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/creator/stream")
+def run_twitch_stream_endpoint(career_id: int, req: CreatorStreamRequest) -> dict:
+    from app.engine.content_creator import run_twitch_stream
+    with get_conn() as conn:
+        try:
+            return run_twitch_stream(conn, career_id, req.stream_type, custom_title=req.custom_title)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/creator/discord")
+def create_or_upgrade_discord_endpoint(career_id: int, req: CreatorDiscordRequest = CreatorDiscordRequest()) -> dict:
+    from app.engine.content_creator import create_or_upgrade_discord
+    with get_conn() as conn:
+        try:
+            return create_or_upgrade_discord(conn, career_id, discord_name=req.discord_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/creator/discord/event")
+def run_discord_event_endpoint(career_id: int, req: CreatorDiscordEventRequest) -> dict:
+    from app.engine.content_creator import run_discord_event
+    with get_conn() as conn:
+        try:
+            return run_discord_event(conn, career_id, req.event_type)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/creator/upgrade")
+def buy_creator_upgrade_endpoint(career_id: int, req: CreatorUpgradeRequest) -> dict:
+    from app.engine.content_creator import buy_creator_upgrade
+    with get_conn() as conn:
+        try:
+            return buy_creator_upgrade(conn, career_id, req.upgrade_key)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))

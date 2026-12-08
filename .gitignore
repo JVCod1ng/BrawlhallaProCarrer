@@ -15,6 +15,8 @@ data/gemini_config.json
 data/backups/
 data/sync_regions/
 data/screenshots/*.png
+data/webview_cache/
+data/app.log*
 
 # Frontend & Release Builds
 frontend/node_modules/

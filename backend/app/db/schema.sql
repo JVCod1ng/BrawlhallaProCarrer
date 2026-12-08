@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS careers (
     last_meta_patch_date    TEXT DEFAULT NULL,
     ranked_split            INTEGER NOT NULL DEFAULT 1,
     last_ranked_reset_key   TEXT DEFAULT NULL,
+    last_meta_split_key     TEXT DEFAULT NULL,
+    last_awards_split_key   TEXT DEFAULT NULL,
+    last_generation_year    INTEGER DEFAULT NULL,
+    last_shuffle_year       INTEGER DEFAULT NULL,
     md10_1v1_games          INTEGER NOT NULL DEFAULT 10,
     md10_1v1_completed      INTEGER NOT NULL DEFAULT 1,
     created_at              TEXT NOT NULL,
@@ -85,6 +89,7 @@ CREATE TABLE IF NOT EXISTS players (
     circuit_points_3v3  INTEGER NOT NULL DEFAULT 0,
     pr_score_3v3        REAL NOT NULL DEFAULT 0.0,
     main_legend_xp      INTEGER NOT NULL DEFAULT 0,
+    top_legends_json    TEXT DEFAULT NULL,
     equipped_title      TEXT DEFAULT NULL,
     equipped_skin_id    TEXT DEFAULT NULL,
     api_tier            TEXT DEFAULT NULL,
@@ -122,6 +127,12 @@ CREATE TABLE IF NOT EXISTS players (
     bcx_titles_2v2      INTEGER NOT NULL DEFAULT 0,
     midseason_titles_1v1 INTEGER NOT NULL DEFAULT 0,
     midseason_titles_2v2 INTEGER NOT NULL DEFAULT 0,
+    age                 INTEGER NOT NULL DEFAULT 19,
+    is_newgen           INTEGER NOT NULL DEFAULT 0,
+    spawned_year        INTEGER DEFAULT NULL,
+    career_phase        TEXT NOT NULL DEFAULT 'normal',
+    phase_weeks_left    INTEGER NOT NULL DEFAULT 0,
+    lan_factor          INTEGER NOT NULL DEFAULT 75,
     FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
     FOREIGN KEY (organization_id) REFERENCES organizations(id) ON DELETE SET NULL
 );
@@ -638,6 +649,144 @@ CREATE TABLE IF NOT EXISTS player_skins (
 CREATE INDEX IF NOT EXISTS idx_char_rel_career ON character_relationships(career_id, character_key);
 CREATE INDEX IF NOT EXISTS idx_char_chat_rel ON character_chat_messages(relationship_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_player_skins_player ON player_skins(career_id, player_id, legend_name);
+
+CREATE TABLE IF NOT EXISTS season_awards (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id        INTEGER NOT NULL,
+    split_key        TEXT NOT NULL,
+    split_label      TEXT NOT NULL,
+    year             INTEGER NOT NULL,
+    half             INTEGER NOT NULL DEFAULT 1,
+    award_type       TEXT NOT NULL DEFAULT 'top20',
+    rank_num         INTEGER NOT NULL DEFAULT 1,
+    player_id        INTEGER,
+    partner_id       INTEGER DEFAULT NULL,
+    player_name      TEXT NOT NULL,
+    region           TEXT NOT NULL DEFAULT 'BRZ',
+    org_name         TEXT DEFAULT NULL,
+    org_tag          TEXT DEFAULT NULL,
+    main_legend      TEXT NOT NULL DEFAULT 'Bödvar',
+    equipped_skin_id TEXT DEFAULT NULL,
+    overall          INTEGER NOT NULL DEFAULT 75,
+    peak_elo_1v1     INTEGER NOT NULL DEFAULT 1500,
+    peak_elo_2v2     INTEGER NOT NULL DEFAULT 1500,
+    titles_won       INTEGER NOT NULL DEFAULT 0,
+    top8_finishes    INTEGER NOT NULL DEFAULT 0,
+    rating_score     REAL NOT NULL DEFAULT 1.00,
+    highlight_text   TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
+    FOREIGN KEY (player_id) REFERENCES players(id) ON DELETE SET NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_season_awards_split ON season_awards(career_id, split_key, award_type, rank_num);
+CREATE INDEX IF NOT EXISTS idx_season_awards_player ON season_awards(career_id, player_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS rivalries (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id         INTEGER NOT NULL,
+    opponent_id       INTEGER NOT NULL,
+    mode              TEXT NOT NULL DEFAULT '1v1',
+    meetings_total    INTEGER NOT NULL DEFAULT 0,
+    camp_meetings     INTEGER NOT NULL DEFAULT 0,
+    decisive_meetings INTEGER NOT NULL DEFAULT 0,
+    user_wins         INTEGER NOT NULL DEFAULT 0,
+    opp_wins          INTEGER NOT NULL DEFAULT 0,
+    intensity         INTEGER NOT NULL DEFAULT 0,
+    is_official       INTEGER NOT NULL DEFAULT 0,
+    rivalry_title     TEXT DEFAULT NULL,
+    last_meeting_date TEXT DEFAULT NULL,
+    created_at        TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE,
+    FOREIGN KEY (opponent_id) REFERENCES players(id) ON DELETE CASCADE,
+    UNIQUE (career_id, opponent_id, mode)
+);
+
+CREATE TABLE IF NOT EXISTS career_hall_of_fame (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id    INTEGER NOT NULL,
+    year         INTEGER NOT NULL,
+    event_date   TEXT NOT NULL,
+    category     TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    subtitle     TEXT NOT NULL DEFAULT '',
+    player_id    INTEGER DEFAULT NULL,
+    player_name  TEXT DEFAULT NULL,
+    region       TEXT DEFAULT NULL,
+    meta_era     TEXT DEFAULT NULL,
+    extra_json   TEXT NOT NULL DEFAULT '{}',
+    created_at   TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS press_conferences (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id       INTEGER NOT NULL,
+    tournament_id   INTEGER DEFAULT NULL,
+    tournament_name TEXT NOT NULL,
+    placement       INTEGER NOT NULL DEFAULT 1,
+    rival_id        INTEGER DEFAULT NULL,
+    rival_name      TEXT DEFAULT NULL,
+    question        TEXT NOT NULL,
+    options_json    TEXT NOT NULL DEFAULT '[]',
+    chosen_style    TEXT DEFAULT NULL,
+    outcome_text    TEXT DEFAULT NULL,
+    event_date      TEXT NOT NULL,
+    created_at      TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS creator_profiles (
+    career_id               INTEGER PRIMARY KEY,
+    channel_name            TEXT NOT NULL DEFAULT '',
+    yt_subs                 INTEGER NOT NULL DEFAULT 0,
+    yt_total_views          INTEGER NOT NULL DEFAULT 0,
+    yt_monetized            INTEGER NOT NULL DEFAULT 0,
+    yt_adsense_total        REAL NOT NULL DEFAULT 0.0,
+    twitch_followers        INTEGER NOT NULL DEFAULT 0,
+    twitch_subs             INTEGER NOT NULL DEFAULT 0,
+    twitch_avg_viewers      INTEGER NOT NULL DEFAULT 0,
+    twitch_revenue_total    REAL NOT NULL DEFAULT 0.0,
+    discord_created         INTEGER NOT NULL DEFAULT 0,
+    discord_name            TEXT DEFAULT NULL,
+    discord_members         INTEGER NOT NULL DEFAULT 0,
+    discord_level           INTEGER NOT NULL DEFAULT 1,
+    discord_last_event_date TEXT DEFAULT NULL,
+    mic_cam_level           INTEGER NOT NULL DEFAULT 1,
+    editor_level            INTEGER NOT NULL DEFAULT 0,
+    clips_level             INTEGER NOT NULL DEFAULT 0,
+    videos_today            INTEGER NOT NULL DEFAULT 0,
+    streams_today           INTEGER NOT NULL DEFAULT 0,
+    last_action_date        TEXT DEFAULT NULL,
+    milestones_json         TEXT NOT NULL DEFAULT '[]',
+    created_at              TEXT NOT NULL,
+    updated_at              TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS creator_posts (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    career_id        INTEGER NOT NULL,
+    platform         TEXT NOT NULL,
+    content_type     TEXT NOT NULL,
+    title            TEXT NOT NULL,
+    views            INTEGER NOT NULL DEFAULT 0,
+    peak_viewers     INTEGER NOT NULL DEFAULT 0,
+    subs_gained      INTEGER NOT NULL DEFAULT 0,
+    followers_gained INTEGER NOT NULL DEFAULT 0,
+    adsense_earned   REAL NOT NULL DEFAULT 0.0,
+    view_rev_earned  REAL NOT NULL DEFAULT 0.0,
+    donates_earned   REAL NOT NULL DEFAULT 0.0,
+    viral_tag        TEXT DEFAULT NULL,
+    event_date       TEXT NOT NULL,
+    created_at       TEXT NOT NULL,
+    FOREIGN KEY (career_id) REFERENCES careers(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_rivalries_career ON rivalries(career_id, is_official DESC, intensity DESC);
+CREATE INDEX IF NOT EXISTS idx_hall_of_fame_career ON career_hall_of_fame(career_id, year DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_press_conf_career ON press_conferences(career_id, chosen_style, id DESC);
+CREATE INDEX IF NOT EXISTS idx_creator_posts_career ON creator_posts(career_id, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_players_career_elo1 ON players(career_id, elo_1v1 DESC);
 CREATE INDEX IF NOT EXISTS idx_players_career_region_elo ON players(career_id, region, elo_1v1 DESC);

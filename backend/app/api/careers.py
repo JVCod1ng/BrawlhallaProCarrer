@@ -197,10 +197,16 @@ def delete_career(career_id: int) -> dict:
                 "friends",
                 "elo_history",
                 "contracts",
+                "season_awards",
+                "rivalries",
+                "career_hall_of_fame",
                 "org_player_goals",
                 "org_duo_trials",
                 "org_player_camp_results",
                 "org_finance_logs",
+                "press_conferences",
+                "creator_posts",
+                "creator_profiles",
                 "inbox_messages",
                 "news_feed",
                 "trophies",
@@ -235,7 +241,7 @@ def update_career_settings(career_id: int, req: UpdateSettingsRequest) -> dict:
             new_mlv = max(1, int(xp_row["level"])) if xp_row else 1
             new_mxp = max(0, int(xp_row["xp"])) if xp_row else 0
             conn.execute(
-                "UPDATE players SET main_legend = ?, main_legend_level = ?, main_legend_xp = ?, weapon1 = ?, weapon2 = ? WHERE id = ?",
+                "UPDATE players SET main_legend = ?, main_legend_level = ?, main_legend_xp = ?, weapon1 = ?, weapon2 = ?, career_phase = CASE WHEN career_phase = 'slump' THEN 'normal' ELSE career_phase END, phase_weeks_left = CASE WHEN career_phase = 'slump' THEN 0 ELSE phase_weeks_left END WHERE id = ?",
                 (leg, new_mlv, new_mxp, info.weapon1, info.weapon2, c["user_player_id"]),
             )
             sync_equipped_skin_for_main_legend(conn, career_id, c["user_player_id"])
@@ -499,13 +505,19 @@ def get_dashboard(career_id: int) -> dict:
             "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'sports_psychologist' AND purchased = 1",
             (career_id,),
         ).fetchone()
-        lux_up = conn.execute(
-            "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'luxury_gaming_house' AND purchased = 1",
+        ergo_up = conn.execute(
+            "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'ergonomic_chair_setup' AND purchased = 1",
             (career_id,),
         ).fetchone()
-        daily_energy_rec = 10 + (3 if psych_up else 0) + (5 if lux_up else 0) + z_eb["daily_bonus"]
+        lux_up = conn.execute(
+            "SELECT 1 FROM upgrades WHERE career_id = ? AND code IN ('luxury_penthouse', 'luxury_gaming_house') AND purchased = 1",
+            (career_id,),
+        ).fetchone()
+        daily_energy_rec = 10 + (2 if ergo_up else 0) + (3 if psych_up else 0) + (5 if lux_up else 0) + z_eb["daily_bonus"]
         secret_bonds = list_active_secret_bonds_for_dashboard(conn, career_id)
         secret_bond = secret_bonds[0] if secret_bonds else None
+        from app.engine.press_conference import get_pending_press_conference
+        pending_press_conference = get_pending_press_conference(conn, career_id)
 
     if career["replays_dir"] and str(watcher_manager.watch_dir) != career["replays_dir"]:
         watcher_manager.start(Path(career["replays_dir"]))
@@ -541,6 +553,16 @@ def get_dashboard(career_id: int) -> dict:
         if md10_1v1_done
         else unranked_rank_info_dict()
     )
+    from app.engine.longevity import format_career_phase, format_lan_badge
+    u_keys = user.keys()
+    u_lan = int(user["lan_factor"] or 76) if "lan_factor" in u_keys else 76
+    u_phase = str(user["career_phase"] or "normal") if "career_phase" in u_keys else "normal"
+    u_phase_wks = int(user["phase_weeks_left"] or 0) if "phase_weeks_left" in u_keys else 0
+    user_dict["age"] = int(user["age"] or 17) if "age" in u_keys else 17
+    user_dict["lan_factor"] = u_lan
+    user_dict["lan_badge"] = format_lan_badge(u_lan)
+    user_dict["career_phase"] = u_phase
+    user_dict["career_phase_info"] = format_career_phase(u_phase, u_phase_wks)
     user_dict["main_legend_xp"] = main_legend_xp
     user_dict["stat_xp"] = {
         "neutral": round(float(user["xp_neutral"] or 0.0), 1),
@@ -586,6 +608,7 @@ def get_dashboard(career_id: int) -> dict:
         "elo_history_1v1": elo_1v1_hist,
         "elo_history_2v2": elo_2v2_hist,
         "trophies": trophies,
+        "pending_press_conference": pending_press_conference,
         "watcher": watcher_manager.status(),
     }
 

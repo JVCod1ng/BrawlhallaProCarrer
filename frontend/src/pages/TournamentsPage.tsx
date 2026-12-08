@@ -595,7 +595,24 @@ export function TournamentsPage({
 
                     {/* Right: Challengermode Match Lobby / Spectator Phase Controls */}
                     <div className="lg:col-span-5">
-                      {detail.user_active_series ? (
+                      {detail.user_active_series?.bcx_locked ? (
+                        <div className="rounded-xl border-2 border-[#f5b935] bg-gradient-to-br from-[#29200c] via-[#171d29] to-[#0f1622] p-4 space-y-2.5 shadow-xl">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase text-[#ffd700] tracking-wider">
+                              🏟️ CHAMPIONSHIP SUNDAY (BCX)
+                            </span>
+                            <span className="rounded bg-[#3b2c06] border border-[#f5c52b] px-2 py-0.5 text-[10px] font-num text-[#fde68a]">
+                              {detail.user_active_series.round_label}
+                            </span>
+                          </div>
+                          <p className="text-xs text-[#ecd99c] leading-relaxed">
+                            Você garantiu vaga na reta final do Mundial! Como na BCX oficial, as finais{" "}
+                            <strong>(Top 4 de 2v2 e Top 8 de 1v1)</strong> acontecem juntas no{" "}
+                            <strong className="text-white">Domingo ({detail.user_active_series.bcx_unlock_date || pp?.bcx_unlock_date})</strong>.
+                            Avance o dia no Painel/Calendário para destravar o palco principal!
+                          </p>
+                        </div>
+                      ) : detail.user_active_series ? (
                         <div className="rounded-xl border-2 border-[#f5b935] bg-gradient-to-br from-[#1d190f] via-[#121c29] to-[#0d1520] p-4 space-y-3 shadow-xl">
                           <div className="flex items-center justify-between">
                             <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase text-[#f5b935] tracking-wider">
@@ -669,6 +686,15 @@ export function TournamentsPage({
                               <FastForward className="w-3.5 h-3.5 text-[#38bdf8]" /> Até o Final
                             </button>
                           </div>
+                        </div>
+                      ) : detail.tournament.status === "in_progress" && pp?.bcx_finals_locked && !pp?.can_advance_phase ? (
+                        <div className="rounded-xl border-2 border-[#f5b935]/80 bg-[#211b0e] p-4 space-y-2">
+                          <div className="text-[11px] font-bold uppercase text-[#ffd700]">
+                            🏟️ Aguardando Championship Sunday ({pp.bcx_unlock_date})
+                          </div>
+                          <p className="text-xs text-[#ecd99c]">
+                            A etapa classificatória de hoje foi concluída! Avance o calendário até o <strong>Domingo do Mundial</strong> para liberar o Top 4 (2v2) e o Top 8 (1v1) da BCX.
+                          </p>
                         </div>
                       ) : (
                         <div className="rounded-xl border border-[#263d54] bg-[#0c1622]/90 p-4 space-y-2.5">

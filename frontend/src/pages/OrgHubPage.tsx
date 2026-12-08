@@ -752,19 +752,20 @@ export function OrgHubPage({
         </div>
       </div>
 
-      {/* Structure Upgrades (4 Pillars) */}
+      {/* Structure Upgrades (6 Pillars: Core up to Nv.8 / 24 Pros + Academy & Media Studio) */}
       <Panel
-        title="Estrutura da Organização (Níveis 1 → 5)"
-        subtitle="Evoluir a estrutura desbloqueia vagas, receitas e descontos, mas aumenta a manutenção semanal e os tributos!"
+        title="Estrutura da Organização (6 Pilares • até Nv. 8 / 24 Vagas)"
+        subtitle="Evolua sua estrutura para desbloquear até 24 vagas no elenco, Academy de jovens talentos e Estúdio de Mídia para multiplicar seu canal!"
       >
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {pillars.map((p: any) => {
-            const maxed = p.level >= p.max_level;
+            const maxLvl = Number(p.max_level || 5);
+            const maxed = p.level >= maxLvl;
             return (
               <div key={p.key} className="rounded-xl border-2 border-[#2a4561] bg-[#101e2b] p-4 flex flex-col justify-between gap-3">
                 <div>
                   <div className="flex items-center justify-between">
-                    <span className="text-xs uppercase text-[#ffd700]">Nv. {p.level} / {p.max_level}</span>
+                    <span className="text-xs uppercase text-[#ffd700]">Nv. {p.level} / {maxLvl}</span>
                     <span className="text-[10px] font-num text-[#ff9aa6]">
                       -USD {p.current_upkeep.toLocaleString()}/sem
                     </span>
@@ -772,7 +773,7 @@ export function OrgHubPage({
                   <div className="text-sm text-white mt-1">{p.label}</div>
                   <p className="text-[11px] text-[#9cb5cc] mt-1 leading-snug">{p.desc}</p>
                   <div className="flex gap-1 mt-2.5">
-                    {[1, 2, 3, 4, 5].map((lv) => (
+                    {Array.from({ length: maxLvl }, (_, idx) => idx + 1).map((lv) => (
                       <div
                         key={lv}
                         className={`h-2 flex-1 rounded-sm ${lv <= p.level ? "bg-[#ffd700]" : "bg-[#1d3145]"}`}

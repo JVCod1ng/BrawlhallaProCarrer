@@ -391,12 +391,19 @@ def record_game_and_advance(
         ),
     )
 
-    new_s1 = s["score1"] + (1 if winner_side == 1 else 0)
-    new_s2 = s["score2"] + (1 if winner_side == 2 else 0)
-    needed = s["best_of"] // 2 + 1
+    from app.engine.crew_battle import apply_crew_bout_update, is_crew_battle_series
+    crew_state_after = None
+    if is_crew_battle_series(conn, s):
+        crew_state_after, new_s1, new_s2, series_completed, series_winner = apply_crew_bout_update(
+            conn, s, winner_side=winner_side, stocks_remaining=stocks_remaining, map_name=map_name
+        )
+    else:
+        new_s1 = s["score1"] + (1 if winner_side == 1 else 0)
+        new_s2 = s["score2"] + (1 if winner_side == 2 else 0)
+        needed = s["best_of"] // 2 + 1
 
-    series_completed = (new_s1 >= needed) or (new_s2 >= needed)
-    series_winner = (1 if new_s1 >= needed else 2) if series_completed else None
+        series_completed = (new_s1 >= needed) or (new_s2 >= needed)
+        series_winner = (1 if new_s1 >= needed else 2) if series_completed else None
     new_status = "completed" if series_completed else "in_progress"
 
     conn.execute(
@@ -500,29 +507,31 @@ def record_game_and_advance(
                 (now, s["career_id"]),
             )
 
-            # Award match Stat XP: Low for Ranked, Medium for Camps!
+            # Award match Stat XP (v0.17.0 longevity curve: Ranked is gentle & diminishes after 6 games/day; Camps reward big-stage growth!)
             games_n = new_s1 + new_s2
             if is_ranked:
-                base_xp = (14.0 if user_won_series else 8.0) * (0.75 + 0.25 * games_n)
+                daily_played = int(career["ranked_matches_this_week"] or 0)
+                grind_fatigue = 0.35 if daily_played > 6 else 1.0
+                base_xp = (3.8 if user_won_series else 2.2) * (0.80 + 0.20 * games_n) * grind_fatigue
                 if s["mode"] in ("2v2", "3v3"):
-                    xp_map = {"teamplay": round(base_xp * 1.15, 1), "neutral": round(base_xp * 0.85, 1)}
+                    xp_map = {"teamplay": round(base_xp * 1.10, 1), "neutral": round(base_xp * 0.80, 1)}
                 else:
                     picks = random.sample(["neutral", "punish", "edgeguard", "mental"], 2)
-                    xp_map = {picks[0]: round(base_xp, 1), picks[1]: round(base_xp * 0.75, 1)}
+                    xp_map = {picks[0]: round(base_xp, 1), picks[1]: round(base_xp * 0.70, 1)}
             else:
-                base_xp = (40.0 if user_won_series else 24.0) * (1.15 if s["best_of"] >= 5 else 1.0)
+                base_xp = (16.0 if user_won_series else 9.0) * (1.15 if s["best_of"] >= 5 else 1.0)
                 if s["mode"] in ("2v2", "3v3"):
                     xp_map = {
-                        "teamplay": round(base_xp * 1.1, 1),
-                        "neutral": round(base_xp * 0.85, 1),
-                        "mental": round(base_xp * 0.6, 1),
+                        "teamplay": round(base_xp * 1.05, 1),
+                        "neutral": round(base_xp * 0.80, 1),
+                        "mental": round(base_xp * 0.55, 1),
                     }
                 else:
                     picks = random.sample(["neutral", "punish", "edgeguard", "mental"], 2)
                     xp_map = {
                         picks[0]: round(base_xp, 1),
-                        picks[1]: round(base_xp * 0.85, 1),
-                        "mental": round(base_xp * 0.5, 1),
+                        picks[1]: round(base_xp * 0.80, 1),
+                        "mental": round(base_xp * 0.50, 1),
                     }
             stat_gains_res = award_player_stat_xp(conn, user_id, xp_map)
 
@@ -576,6 +585,66 @@ def record_game_and_advance(
                                 career["season"], career["week"], career["career_date"],
                                 datetime.now().isoformat(timespec="seconds"),
                             )
+
+            # Dynamic Rivalries & Permanent Head-to-Head (H2H) — EXCLUSIVELY for Tournament (Camp) matches!
+            from app.engine.longevity import record_rivalry_meeting, update_user_career_phase_after_match
+            opp_primary_id = s["p2_a_id"] if user_side == 1 else s["p1_a_id"]
+            if (not is_ranked) and opp_primary_id and s["mode"] in ("1v1", "2v2"):
+                rl_low = str(s["round_label"] or "").lower()
+                is_decisive = any(k in rl_low for k in ("top 8", "quarter", "semi", "final", "grand"))
+                riv_res = record_rivalry_meeting(
+                    conn=conn,
+                    career_id=s["career_id"],
+                    opponent_id=int(opp_primary_id),
+                    mode=s["mode"],
+                    user_won=user_won_series,
+                    is_camp=True,
+                    is_decisive=is_decisive,
+                    iso_date=career["career_date"] or "2026-01-05",
+                    season=int(career["season"]),
+                    week=int(career["week"]),
+                    now=now,
+                )
+                if riv_res.get("is_official") and user_won_series:
+                    conn.execute(
+                        "UPDATE careers SET fanbase = fanbase + 240, reputation = MIN(100, reputation + 2) WHERE id = ?",
+                        (s["career_id"],),
+                    )
+                    if t_row:
+                        from app.engine.press_conference import maybe_create_press_conference
+                        maybe_create_press_conference(
+                            conn=conn,
+                            career_id=s["career_id"],
+                            tournament_id=t_row["id"],
+                            tournament_name=t_row["name"],
+                            tier=t_row["tier"],
+                            placement=4,
+                            event_date=career["career_date"] or "2026-01-05",
+                            rival_id=int(opp_primary_id),
+                            rival_name=riv_res.get("opponent_name"),
+                            trigger_kind="rival_win",
+                            now=now,
+                        )
+            update_user_career_phase_after_match(conn, s["career_id"], user_id, user_won=user_won_series)
+
+            # Follower-Driven Event: Organic Fan Friend Request after matching someone on Ranked!
+            if is_ranked:
+                opp_ranked_ids = [
+                    int(x)
+                    for x in ((s["p2_a_id"], s["p2_b_id"], p2c_id) if user_side == 1 else (s["p1_a_id"], s["p1_b_id"], p1c_id))
+                    if x and int(x) != int(user_id)
+                ]
+                if opp_ranked_ids:
+                    from app.engine.content_creator import maybe_trigger_ranked_fan_friend_request
+                    maybe_trigger_ranked_fan_friend_request(
+                        conn=conn,
+                        career_id=s["career_id"],
+                        opponent_ids=opp_ranked_ids,
+                        iso_date=career["career_date"] or "2026-01-05",
+                        season=int(career["season"]),
+                        week=int(career["week"]),
+                        now=now,
+                    )
 
             # Ranked Rematch Roll: Opponent has a realistic chance to challenge you for a Rematch!
             if is_ranked and (career["ranked_matches_this_week"] or 0) < 20:
@@ -645,6 +714,27 @@ def compute_series_phase(fmt: str, bracket_size: int, section: str, round_num: i
     if section == "grand_final_reset":
         return total_lr + 3
     return total_lr + 4
+
+
+def bcx_day_phase_limit(t_row: sqlite3.Row) -> Optional[int]:
+    """
+    Authentic BCX Fri/Sat/Sun Schedule Lock:
+      - Friday (BCX 2v2 `day1_locked`): pauses right BEFORE Top 4 (`phase == total_lr`) until Championship Sunday!
+      - Saturday (BCX 1v1 `day1_locked`): pauses right BEFORE Top 8 (`phase == total_lr - 2`) until Championship Sunday!
+      - Sunday (`finals_unlocked` or non-BCX): returns None (unrestricted).
+    """
+    keys = t_row.keys() if hasattr(t_row, "keys") else []
+    if t_row["tier"] != "bcx" or t_row["format"] != "double_elimination":
+        return None
+    stage = t_row["bcx_stage"] if "bcx_stage" in keys else None
+    if stage != "day1_locked":
+        return None
+    bsize = max(8, int(t_row["bracket_size"] or 16))
+    r_total = int(math.log2(bsize))
+    total_lr = 2 * (r_total - 1)
+    if t_row["mode"] == "2v2":
+        return max(1, total_lr - 1)  # Stops right before Winners Final & Losers Semi (Top 4!)
+    return max(1, total_lr - 3)      # Stops right before Winners Semis & Losers Top 8 (Top 8!)
 
 
 def format_placement_label(placement: Optional[int], bracket_size: int, fmt: str) -> str:
@@ -853,7 +943,9 @@ def _finalize_tournament(
                 rep_gain = round(rep_gain * 1.5)
             elif t_row["tier"] == "bcx":
                 rep_gain = round(rep_gain * 2.5)
-            fan_gain = rep_gain * 65
+            u_phase_row = conn.execute("SELECT career_phase FROM players WHERE id = ?", (user_id,)).fetchone()
+            prime_fan_mult = 1.20 if (u_phase_row and u_phase_row["career_phase"] == "prime") else 1.0
+            fan_gain = round(rep_gain * 65 * prime_fan_mult)
 
             conn.execute(
                 """
@@ -864,6 +956,22 @@ def _finalize_tournament(
                 """,
                 (net_prize + bonus, rep_gain, fan_gain, 10 if pl <= 3 else 2, now, t_row["career_id"]),
             )
+            if pl == 1:
+                from app.engine.longevity import record_hall_of_fame_milestone, update_user_career_phase_after_match
+                update_user_career_phase_after_match(conn, t_row["career_id"], user_id, user_won=True, is_camp_title=True)
+                ev_dt_u = t_row["event_date"] or career["career_date"] or "2026-01-05"
+                yr_u = int(str(ev_dt_u)[:4]) if str(ev_dt_u)[:4].isdigit() else (2025 + int(t_row["season"] or 1))
+                u_name_r = conn.execute("SELECT name FROM players WHERE id = ?", (user_id,)).fetchone()
+                u_nm = u_name_r["name"] if u_name_r else "Você"
+                if t_row["tier"] in ("bcx", "lan", "seasonal") or conn.execute("SELECT COUNT(*) FROM trophies WHERE career_id = ? AND placement = 1", (t_row["career_id"],)).fetchone()[0] == 0:
+                    record_hall_of_fame_milestone(
+                        conn, t_row["career_id"], year=yr_u, event_date=ev_dt_u,
+                        category="user_milestone",
+                        title=f"Título: {u_nm} vence {t_row['name']} ({t_row['mode'].upper()})!",
+                        subtitle=f"Conquista marcante (Tier {t_row['tier'].upper()}) com premiação líquida de USD {round(net_prize):,}!",
+                        player_id=user_id, player_name=u_nm, region=t_row["region"],
+                        dedup_key=f"utitle_{t_row['id']}", now=now,
+                    )
 
             if pl <= 3:
                 partner_name = None
@@ -904,6 +1012,43 @@ def _finalize_tournament(
             f"UPDATE players SET {major_badge_col} = {major_badge_col} + 1 WHERE id = ?",
             [(pid,) for pid in major_winner_pids],
         )
+
+    # LAN / BCX Presencial Factor growth (+4 Champion, +2 Top 8) & Hall of Fame Champion record!
+    if t_row["tier"] in ("bcx", "lan"):
+        lan_boosts: list[tuple[int, int]] = []
+        champ_pid_hof = None
+        for e in entries:
+            pl_e = int(e["final_placement"] or 999)
+            if pl_e <= 8:
+                pa_e, pb_e, pc_e, _ = entry_map.get(e["id"], (None, None, None, False))
+                for pid_e in [x for x in (pa_e, pb_e, pc_e) if x is not None]:
+                    lan_boosts.append((4 if pl_e == 1 else 2, pid_e))
+                    if pl_e == 1 and champ_pid_hof is None:
+                        champ_pid_hof = pid_e
+        if lan_boosts:
+            conn.executemany(
+                "UPDATE players SET lan_factor = MIN(99, COALESCE(lan_factor, 75) + ?) WHERE id = ?",
+                lan_boosts,
+            )
+        if champion_name:
+            from app.engine.longevity import record_hall_of_fame_milestone
+            ev_dt_m = t_row["event_date"] or career["career_date"] or "2026-01-05"
+            yr_m = int(str(ev_dt_m)[:4]) if str(ev_dt_m)[:4].isdigit() else (2025 + int(t_row["season"] or 1))
+            cat_m = "bcx_champ" if t_row["tier"] == "bcx" else "midseason_champ"
+            record_hall_of_fame_milestone(
+                conn,
+                t_row["career_id"],
+                year=yr_m,
+                event_date=ev_dt_m,
+                category=cat_m,
+                title=f"Campeão {t_row['name']}: {champion_name} ({t_row['mode'].upper()})",
+                subtitle=f"Premiação total USD {round(float(t_row['prize_pool'] or 0)):,} • Palco Presencial ({t_row['tier'].upper()}).",
+                player_id=champ_pid_hof,
+                player_name=champion_name,
+                region=t_row["region"],
+                dedup_key=f"major_{t_row['id']}",
+                now=now,
+            )
     if duo_updates:
         conn.executemany(
             "UPDATE duos SET circuit_points = circuit_points + ?, pr_recent = pr_recent + ? WHERE id = ?",
@@ -986,6 +1131,19 @@ def _finalize_tournament(
                 "placement": user_camp_pl,
             },
         )
+        if user_camp_pl <= 4:
+            from app.engine.press_conference import maybe_create_press_conference
+            maybe_create_press_conference(
+                conn=conn,
+                career_id=t_row["career_id"],
+                tournament_id=t_row["id"],
+                tournament_name=t_row["name"],
+                tier=t_row["tier"],
+                placement=user_camp_pl,
+                event_date=ev_dt or "2026-01-05",
+                trigger_kind="title" if user_camp_pl == 1 else "top4",
+                now=now,
+            )
 
     conn.execute(
         """
@@ -1010,6 +1168,7 @@ def simulate_series_remaining(
     user_energy: int = 85,
     rng: Optional[random.Random] = None,
 ) -> dict:
+    from app.engine.crew_battle import is_crew_battle_series, simulate_crew_bout
     rng = rng or random.Random()
     last_result = {}
     while True:
@@ -1017,7 +1176,11 @@ def simulate_series_remaining(
         if not s or s["status"] not in ("ready", "in_progress"):
             break
         gnum = s["score1"] + s["score2"] + 1
-        sim = simulate_single_game(conn, s, gnum, user_energy=user_energy, rng=rng)
+        sim = (
+            simulate_crew_bout(conn, s, user_energy=user_energy, rng=rng)
+            if is_crew_battle_series(conn, s)
+            else simulate_single_game(conn, s, gnum, user_energy=user_energy, rng=rng)
+        )
         last_result = record_game_and_advance(
             conn=conn,
             series_id=series_id,
@@ -1085,12 +1248,21 @@ def auto_simulate_cpu_series(
             all_pids.add(pc)
 
     power_by_entry: dict[int, float] = {}
+    is_lan_cpu = t_row["tier"] in ("lan", "bcx")
     if all_pids:
         p_rows = conn.execute(
-            f"SELECT id, overall, form, teamplay FROM players WHERE id IN ({','.join('?' * len(all_pids))})",
+            f"SELECT id, overall, form, teamplay, career_phase, COALESCE(lan_factor, 75) AS lan_factor FROM players WHERE id IN ({','.join('?' * len(all_pids))})",
             list(all_pids),
         ).fetchall()
         p_map = {r["id"]: r for r in p_rows}
+
+        def _extra_mod(row: sqlite3.Row) -> float:
+            ph = str(row["career_phase"] or "normal")
+            m = (1.8 if ph == "prime" else (-1.6 if ph == "slump" else 0.0))
+            if is_lan_cpu:
+                m += (int(row["lan_factor"] or 75) - 75) * 0.13
+            return m
+
         for eid, (pa, pb, pc, _) in entry_map.items():
             if pa and pb and pc and pa in p_map and pb in p_map and pc in p_map:
                 a, b, c = p_map[pa], p_map[pb], p_map[pc]
@@ -1098,6 +1270,7 @@ def auto_simulate_cpu_series(
                     (a["overall"] + b["overall"] + c["overall"]) * (0.84 / 3.0)
                     + (a["teamplay"] + b["teamplay"] + c["teamplay"]) * (0.16 / 3.0)
                     + ((a["form"] + b["form"] + c["form"]) / 3.0 - 75.0) * 0.07
+                    + (_extra_mod(a) + _extra_mod(b) + _extra_mod(c)) / 3.0
                 )
             elif pa and pb and pa in p_map and pb in p_map:
                 a, b = p_map[pa], p_map[pb]
@@ -1105,10 +1278,11 @@ def auto_simulate_cpu_series(
                     (a["overall"] + b["overall"]) * 0.42
                     + (a["teamplay"] + b["teamplay"]) * 0.08
                     + ((a["form"] + b["form"]) / 2 - 75) * 0.07
+                    + (_extra_mod(a) + _extra_mod(b)) / 2.0
                 )
             elif pa and pa in p_map:
                 a = p_map[pa]
-                power_by_entry[eid] = a["overall"] + (a["form"] - 75) * 0.08
+                power_by_entry[eid] = a["overall"] + (a["form"] - 75) * 0.08 + _extra_mod(a)
             else:
                 power_by_entry[eid] = 68.0
 
@@ -1142,45 +1316,48 @@ def auto_simulate_cpu_series(
             st["status"] = "ready"
         dirty_series.add(target_id)
 
+    bcx_cap = bcx_day_phase_limit(t_row)
+
     def current_phase_cap() -> Optional[int]:
         """Returns the maximum CPU phase allowed to run right now (inclusive), or None for unrestricted."""
+        base_cap: Optional[int]
         if effective_mode == "all":
-            return None
-
-        # Check user's open (ready / in_progress / pending) matches
-        user_open_phases = [
-            phase_by_sid[st["id"]]
-            for st in s_map.values()
-            if st["involves_user"] and st["status"] in ("ready", "in_progress", "pending")
-        ]
-        if effective_mode == "one_phase":
-            ready_cpu_phases = [
+            base_cap = None
+        else:
+            # Check user's open (ready / in_progress / pending) matches
+            user_open_phases = [
                 phase_by_sid[st["id"]]
                 for st in s_map.values()
-                if st["status"] in ("ready", "in_progress") and not st["involves_user"]
+                if st["involves_user"] and st["status"] in ("ready", "in_progress", "pending")
             ]
-            if not ready_cpu_phases:
-                return -1
-            earliest = min(ready_cpu_phases)
-            if user_open_phases and min(user_open_phases) <= earliest:
-                return -1  # User must play their active match before advancing!
-            return earliest
+            if effective_mode == "one_phase":
+                ready_cpu_phases = [
+                    phase_by_sid[st["id"]]
+                    for st in s_map.values()
+                    if st["status"] in ("ready", "in_progress") and not st["involves_user"]
+                ]
+                if not ready_cpu_phases:
+                    return -1
+                earliest = min(ready_cpu_phases)
+                if user_open_phases and min(user_open_phases) <= earliest:
+                    return -1  # User must play their active match before advancing!
+                base_cap = earliest
+            elif user_open_phases:
+                # Simulate ONLY phases strictly earlier than user's current phase (< user_phase)
+                base_cap = min(user_open_phases) - 1
+            else:
+                # User has no open matches -> user was eliminated (or already won).
+                # Finish ONLY the remaining CPU matches of the phase where the user last played, then pause!
+                user_done_phases = [
+                    phase_by_sid[st["id"]]
+                    for st in s_map.values()
+                    if st["involves_user"] and st["status"] == "completed"
+                ]
+                base_cap = max(user_done_phases) if user_done_phases else None
 
-        # effective_mode == 'sync_to_user'
-        if user_open_phases:
-            # Simulate ONLY phases strictly earlier than user's current phase (< user_phase)
-            return min(user_open_phases) - 1
-
-        # User has no open matches -> user was eliminated (or already won).
-        # Finish ONLY the remaining CPU matches of the phase where the user last played, then pause!
-        user_done_phases = [
-            phase_by_sid[st["id"]]
-            for st in s_map.values()
-            if st["involves_user"] and st["status"] == "completed"
-        ]
-        if user_done_phases:
-            return max(user_done_phases)
-        return None
+        if bcx_cap is not None:
+            return bcx_cap if base_cap is None else min(base_cap, bcx_cap)
+        return base_cap
 
     one_phase_target: Optional[int] = current_phase_cap() if effective_mode == "one_phase" else None
 

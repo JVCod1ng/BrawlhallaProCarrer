@@ -9,14 +9,17 @@ import {
   LogOut,
   Swords,
   Trophy,
+  Tv,
   Users,
   UsersRound,
 } from "lucide-react";
 import { api } from "./api/client";
+import { PressConferenceModal } from "./components/PressConferenceModal";
 import { LegendAvatar } from "./components/UiKit";
 import { CalendarPage } from "./pages/CalendarPage";
 import { CareerHubPage } from "./pages/CareerHubPage";
 import { CareerSelectPage } from "./pages/CareerSelectPage";
+import { ContentPage } from "./pages/ContentPage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DuoHubPage } from "./pages/DuoHubPage";
 import { InboxPage } from "./pages/InboxPage";
@@ -38,6 +41,7 @@ type TabKey =
   | "duo"
   | "trio"
   | "org"
+  | "content"
   | "hub"
   | "inbox"
   | "matchday"
@@ -94,9 +98,22 @@ export default function App() {
   const [profilePlayerId, setProfilePlayerId] = useState<number | null>(null);
   const [profileInitialSubTab, setProfileInitialSubTab] = useState<"overview" | "picks" | "skins">("overview");
   const [profileReturnTab, setProfileReturnTab] = useState<TabKey>("dashboard");
+  const [spamLocked, setSpamLocked] = useState(false);
   const [toast, setToast] = useState<{ msg: string; kind: "ok" | "err" } | null>(null);
 
+  function safeSetTab(next: TabKey) {
+    if (spamLocked) {
+      notify("Aguarde a simulação do Spammar Ranked terminar antes de trocar de aba!", "err");
+      return;
+    }
+    setTab(next);
+  }
+
   function openProfile(pid: number, subTab: "overview" | "picks" | "skins" = "overview") {
+    if (spamLocked) {
+      notify("Aguarde a simulação do Spammar Ranked terminar antes de abrir perfis!", "err");
+      return;
+    }
     if (tab !== "profile") {
       setProfileReturnTab(tab);
     }
@@ -196,15 +213,16 @@ export default function App() {
     { key: "duo", label: "Duo 2v2", icon: Users, badge: duoInteractionBadge },
     { key: "trio", label: "Trio 3v3", icon: UsersRound },
     { key: "org", label: "ORG", icon: Building2 },
+    { key: "content", label: "Conteúdo", icon: Tv },
     { key: "hub", label: "Loja", icon: Briefcase },
     { key: "inbox", label: "E-mails", icon: Inbox, badge: inboxBadge },
   ];
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Authentic Pro Brawlhalla Navbar (fits all 10 tabs cleanly without clipping at 1180px+!) */}
+      {/* Authentic Pro Brawlhalla Navbar (fits all 11 tabs cleanly without horizontal clipping!) */}
       <header className="sticky top-0 z-30 border-b-2 border-[#274059] bg-[#121e2b]">
-        <div className="max-w-7xl mx-auto px-2.5 h-15 flex items-center justify-between gap-1.5">
+        <div className="max-w-[1440px] mx-auto px-2 h-14 flex items-center justify-between gap-1.5">
           <nav className="flex items-center h-full gap-0.5 overflow-x-auto no-scrollbar">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -212,18 +230,21 @@ export default function App() {
               return (
                 <button
                   key={item.key}
-                  onClick={() => setTab(item.key)}
-                  title={item.label}
-                  className={`relative shrink-0 h-full inline-flex items-center gap-1 px-1.5 xl:px-2 text-[11px] uppercase tracking-tight border-b-4 transition cursor-pointer ${
-                    active
-                      ? "border-[#ffd700] text-[#ffd700] bg-[#1a2d40]"
-                      : "border-transparent text-[#7ae4e7] hover:text-white hover:bg-[#182838]"
+                  disabled={spamLocked && item.key !== "ranked"}
+                  onClick={() => safeSetTab(item.key)}
+                  title={spamLocked && item.key !== "ranked" ? "Aguarde a simulação Ranked terminar" : item.label}
+                  className={`relative shrink-0 h-full inline-flex items-center gap-1 px-1.5 xl:px-2 text-[10.5px] uppercase tracking-tight border-b-4 transition ${
+                    spamLocked && item.key !== "ranked"
+                      ? "opacity-40 cursor-not-allowed border-transparent text-[#6f8ba6]"
+                      : active
+                        ? "border-[#ffd700] text-[#ffd700] bg-[#1a2d40] cursor-pointer"
+                        : "border-transparent text-[#7ae4e7] hover:text-white hover:bg-[#182838] cursor-pointer"
                   }`}
                 >
                   <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="hidden md:inline whitespace-nowrap">{item.label}</span>
+                  <span className="hidden lg:inline whitespace-nowrap">{item.label}</span>
                   {item.badge ? (
-                    <span className="ml-0.5 rounded-full bg-[#ffd700] text-[#111c29] px-1.5 text-[10px]">
+                    <span className="ml-0.5 rounded-full bg-[#ffd700] text-[#111c29] px-1 text-[9.5px] font-bold">
                       {item.badge}
                     </span>
                   ) : null}
@@ -237,7 +258,7 @@ export default function App() {
             <button
               onClick={() => openProfile(dashboard.user.id)}
               title="Abrir Meu Perfil de Jogador"
-              className={`flex items-center gap-2 rounded-lg px-2 py-1 transition cursor-pointer border ${
+              className={`flex items-center gap-1.5 rounded-lg px-2 py-1 transition cursor-pointer border ${
                 tab === "profile" && profilePlayerId === dashboard.user.id
                   ? "bg-[#223952] border-[#ffd700] shadow-[0_0_12px_rgba(255,215,0,0.3)]"
                   : "bg-[#18293a] border-[#2c4863] hover:border-[#ffd700]"
@@ -245,7 +266,7 @@ export default function App() {
             >
               <LegendAvatar src={dashboard.user.legend_portrait} name={dashboard.user.main_legend} size="xs" borderColor="#ffd700" />
               <div className="hidden sm:block text-left leading-tight">
-                <div className="text-[11px] text-white truncate max-w-[125px] flex items-center gap-1">
+                <div className="text-[11px] text-white truncate max-w-[110px] flex items-center gap-1">
                   <span className="truncate">{dashboard.user.tagged_name || dashboard.user.name}</span>
                 </div>
                 <div className="text-[10px] text-[#ffd700] font-num whitespace-nowrap">
@@ -255,13 +276,15 @@ export default function App() {
             </button>
 
             <button
+              disabled={spamLocked}
               onClick={() => {
+                if (spamLocked) return;
                 setActiveCareerId(null);
                 setDashboard(null);
                 loadBoot();
               }}
-              title="Trocar de Save"
-              className="brawl-btn-slate inline-flex items-center gap-1 px-2 py-1.5 text-[11px] uppercase cursor-pointer"
+              title={spamLocked ? "Aguarde a simulação Ranked terminar" : "Trocar de Save"}
+              className="brawl-btn-slate inline-flex items-center gap-1 px-2 py-1.5 text-[11px] uppercase cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden xl:inline">Saves</span>
@@ -324,9 +347,10 @@ export default function App() {
               setTab("matchday");
             }}
             onOpenProfile={openProfile}
-            onNavigate={(t) => setTab(t as TabKey)}
+            onNavigate={(t) => safeSetTab(t as TabKey)}
             onReloadDashboard={() => loadDashboard(activeCareerId)}
             onNotify={notify}
+            onSpamLockChange={setSpamLocked}
           />
         )}
 
@@ -401,6 +425,14 @@ export default function App() {
           />
         )}
 
+        {tab === "content" && (
+          <ContentPage
+            careerId={activeCareerId}
+            onReloadDashboard={() => loadDashboard(activeCareerId)}
+            onNotify={notify}
+          />
+        )}
+
         {tab === "hub" && (
           <CareerHubPage
             careerId={activeCareerId}
@@ -428,6 +460,15 @@ export default function App() {
         )}
         </PageErrorBoundary>
       </main>
+
+      {dashboard.pending_press_conference && (
+        <PressConferenceModal
+          careerId={activeCareerId}
+          conference={dashboard.pending_press_conference}
+          onCompleted={() => loadDashboard(activeCareerId)}
+          onNotify={notify}
+        />
+      )}
 
       {toastEl}
     </div>

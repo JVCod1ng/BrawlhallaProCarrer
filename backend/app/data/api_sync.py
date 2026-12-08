@@ -556,12 +556,21 @@ async def build_master_database(
     }
 
 
+_MASTER_CACHE_MEM: tuple[Optional[Path], float, Optional[dict]] = (None, 0.0, None)
+
+
 def load_master_cache() -> Optional[dict]:
+    global _MASTER_CACHE_MEM
     path = resolve_data_read_path("master_rankings.json")
     if not path.exists():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        mtime = path.stat().st_mtime
+        if _MASTER_CACHE_MEM[0] == path and _MASTER_CACHE_MEM[1] == mtime and _MASTER_CACHE_MEM[2] is not None:
+            return _MASTER_CACHE_MEM[2]
+        data = json.loads(path.read_text(encoding="utf-8"))
+        _MASTER_CACHE_MEM = (path, mtime, data)
+        return data
     except Exception:
         return None
 

@@ -130,6 +130,12 @@ export function PlayerProfilePage({
     newlyActivated: boolean;
     characterKey: string;
   } | null>(null);
+  const [regenFoundInfo, setRegenFoundInfo] = useState<{
+    name: string;
+    region: string;
+    portrait: string;
+    legend: string;
+  } | null>(null);
 
   useEffect(() => {
     setProfileTab(initialSubTab);
@@ -257,8 +263,16 @@ export function PlayerProfilePage({
   async function handleAddFriend() {
     setBusy(true);
     try {
-      const res = await api.addFriend(careerId, playerId);
+      const res: any = await api.addFriend(careerId, playerId);
       onNotify(res.reason, res.accepted ? "ok" : "err");
+      if (res.accepted && res.found_regen && data?.player) {
+        setRegenFoundInfo({
+          name: data.player.name,
+          region: data.player.region,
+          portrait: data.player.legend_portrait,
+          legend: data.player.main_legend,
+        });
+      }
       await load();
       await onReloadDashboard();
     } catch (err: any) {
@@ -342,6 +356,8 @@ export function PlayerProfilePage({
     relationship: rel,
     secret_relationship: secretRel,
     partner_romance: partnerRomance,
+    rivalry_h2h: rivalryH2h,
+    rivalries = [],
   } = data;
 
   return (
@@ -451,14 +467,48 @@ export function PlayerProfilePage({
                 <span className="rounded-md bg-[#0e1b28] border border-[#2c4a66] px-2.5 py-1 text-[#cfe4f5]">
                   {p.archetype} • {p.weapon1} / {p.weapon2}
                 </span>
+                <span className="rounded-md bg-[#0e1b28] border border-[#2c4a66] px-2.5 py-1 text-[#b4c8db] font-num">
+                  {p.age || 19} anos
+                </span>
+                {p.career_phase === "prime" && (
+                  <span
+                    title="NO PRIME: +1.8 poder em partidas e +20% Fanbase em campeonatos!"
+                    className="rounded-md bg-gradient-to-r from-[#522806] to-[#3d1706] border border-[#f59e0b] px-2.5 py-1 text-[#ffd700] font-bold uppercase"
+                  >
+                    🔥 NO PRIME
+                  </span>
+                )}
+                {p.career_phase === "slump" && (
+                  <span
+                    title={
+                      p.is_user
+                        ? "EM SLUMP: Descanse no Treino ou troque sua Lenda Principal para recuperar a confiança!"
+                        : "EM SLUMP: Jogador passando por uma má fase momentânea."
+                    }
+                    className="rounded-md bg-[#132538] border border-[#60a5fa] px-2.5 py-1 text-[#93c5fd] font-bold uppercase"
+                  >
+                    ❄️ EM SLUMP
+                  </span>
+                )}
+                {p.lan_badge && (
+                  <span
+                    title={`Fator LAN (${p.lan_badge.value}/99): influencia performance em palcos presenciais (Midseason LAN e BCX)!`}
+                    className="rounded-md bg-[#0e1b28] border border-[#355470] px-2.5 py-1 font-bold font-num inline-flex items-center gap-1"
+                    style={{ color: p.lan_badge.color || "#7ae4e7" }}
+                  >
+                    🏟️ {p.lan_badge.label} ({p.lan_badge.value})
+                  </span>
+                )}
                 {p.equipped_skin_name && (
                   <span
                     className={`rounded-md border px-2.5 py-1 font-bold inline-flex items-center gap-1 ${
-                      p.equipped_skin_category === "mythic"
-                        ? "bg-[#2c1238] border-fuchsia-400 text-fuchsia-200"
-                        : p.equipped_skin_category === "battle_pass"
-                          ? "bg-[#2e230d] border-amber-400 text-amber-200"
-                          : "bg-[#0d283d] border-cyan-400 text-cyan-200"
+                      p.equipped_skin_category === "metadev"
+                        ? "bg-[#0b2f2e] border-teal-300 text-teal-200"
+                        : p.equipped_skin_category === "mythic"
+                          ? "bg-[#2c1238] border-fuchsia-400 text-fuchsia-200"
+                          : p.equipped_skin_category === "battle_pass"
+                            ? "bg-[#2e230d] border-amber-400 text-amber-200"
+                            : "bg-[#0d283d] border-cyan-400 text-cyan-200"
                     }`}
                   >
                     <Sparkles className="w-3 h-3" />
@@ -501,6 +551,18 @@ export function PlayerProfilePage({
                   </span>
                 )}
               </div>
+
+              {/* Out-of-Server Warning Banner (Bootcamp required to play together!) */}
+              {!p.is_user && rel && rel.same_active_server === false && (
+                <div className="mt-2 rounded-lg border border-amber-400/70 bg-amber-950/45 px-3 py-2 text-[11px] text-amber-200 flex items-start gap-2">
+                  <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                  <span>
+                    Este jogador pertence ao servidor <strong className="text-[#ffd700]">{rel.player_active_server}</strong> (você está em{" "}
+                    <strong>{rel.user_active_server}</strong>). Para jogar com ele, você precisa estar lá — faça um{" "}
+                    <strong>Bootcamp em {rel.player_active_server}</strong> na aba ORG!
+                  </span>
+                </div>
+              )}
 
               {/* NPC Social & Competitive Action Bar */}
               {!p.is_user && rel && (
@@ -754,6 +816,41 @@ export function PlayerProfilePage({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left 7 cols: Official Titles & Trophy Cabinet */}
         <div className="lg:col-span-7 space-y-6">
+          {/* Semi-Annual Top 20 HLTV Awards Strip */}
+          {Array.isArray(data?.hltv_awards) && data.hltv_awards.length > 0 && (
+            <Panel
+              title={`Prêmios Top 20 Semestral • HLTV (${data.hltv_awards.length})`}
+              subtitle="Honrarias semestrais conquistadas com base em torneios, Peak ELO e consistência"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {data.hltv_awards.map((aw: any) => (
+                  <div
+                    key={aw.id}
+                    className="rounded-xl border-2 p-3 flex items-center justify-between gap-2.5 bg-[#101c2a]"
+                    style={{ borderColor: aw.color_hex || "#ffd700" }}
+                  >
+                    <div className="min-w-0">
+                      <div
+                        className="text-xs font-bold uppercase tracking-wide flex items-center gap-1.5"
+                        style={{ color: aw.color_hex || "#ffd700" }}
+                      >
+                        <Trophy className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">{aw.badge_label}</span>
+                      </div>
+                      <div className="text-[10px] text-[#9cb5cc] mt-0.5 truncate" title={aw.highlight_text}>
+                        {aw.highlight_text}
+                      </div>
+                    </div>
+                    <div className="shrink-0 rounded-lg bg-[#0a131d] border border-[#2d4c6b] px-2.5 py-1 text-center font-num">
+                      <div className="text-[9px] text-[#7ae4e7] uppercase">Rating</div>
+                      <div className="text-sm font-bold text-[#ffd700]">{Number(aw.rating_score || 1).toFixed(2)}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
+
           {/* Official Brawlhalla Circuit Titles */}
           <Panel
             title={`Títulos Oficiais do Circuito (${official_titles.length})`}
@@ -921,6 +1018,96 @@ export function PlayerProfilePage({
             )}
           </Panel>
 
+          {/* Head-to-Head / Dynamic Rivalries Panel */}
+          {!p.is_user && rivalryH2h && (
+            <Panel
+              title={
+                rivalryH2h.is_official
+                  ? `🔥 Rivalidade Oficial — ${rivalryH2h.rivalry_title || "Clássico do Circuito"}`
+                  : "⚔️ Histórico Head-to-Head (Você vs Jogador)"
+              }
+              subtitle={
+                rivalryH2h.is_official
+                  ? "Pressão Clutch ativa nas partidas • Vitórias em Camps rendem +25% Fãs e +2 Reputação"
+                  : "Enfrente em 3 Camps decisivos ou 6 partidas totais para oficializar uma Rivalidade"
+              }
+            >
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2 text-center rounded-xl bg-[#0d1926] border border-[#29445e] p-3 font-num">
+                  <div>
+                    <div className="text-[10px] uppercase text-[#7ae4e7]">Suas Vitórias</div>
+                    <div className="text-2xl font-bold text-[#3dd68c]">{rivalryH2h.user_wins}</div>
+                  </div>
+                  <div className="flex flex-col items-center justify-center">
+                    <div className="text-[10px] uppercase text-[#8ba5bf]">Confrontos</div>
+                    <div className="text-lg font-bold text-[#ffd700]">{rivalryH2h.meetings_total}</div>
+                    <div className="text-[10px] text-[#9cb5cc]">{rivalryH2h.camp_meetings} em Camp</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] uppercase text-[#f9a8d4]">Vitórias dele</div>
+                    <div className="text-2xl font-bold text-[#ff6b81]">{rivalryH2h.opp_wins}</div>
+                  </div>
+                </div>
+                <StatBar
+                  label={`Intensidade da Rivalidade (${rivalryH2h.intensity}/100)`}
+                  value={rivalryH2h.intensity || 0}
+                  color={rivalryH2h.is_official ? "bg-[#f97316]" : "bg-[#38b6ff]"}
+                />
+              </div>
+            </Panel>
+          )}
+
+          {p.is_user && Array.isArray(rivalries) && rivalries.length > 0 && (
+            <Panel
+              title={`⚔️ Rivalidades & Head-to-Head (${rivalries.length})`}
+              subtitle="Seus maiores confrontos diretos ao longo da carreira"
+            >
+              <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                {rivalries.map((rv: any) => (
+                  <button
+                    key={rv.opponent_id}
+                    type="button"
+                    onClick={() => onOpenPlayerProfile(rv.opponent_id)}
+                    className={`w-full text-left rounded-xl border p-2.5 flex items-center justify-between gap-2.5 cursor-pointer transition hover:brightness-110 ${
+                      rv.is_official
+                        ? "border-[#f97316] bg-gradient-to-r from-[#2c120e] to-[#121c2c]"
+                        : "border-[#253e57] bg-[#0f1c29]"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <LegendAvatar
+                        src={rv.portrait}
+                        name={rv.main_legend}
+                        size="xs"
+                        borderColor={rv.is_official ? "#f97316" : "#38b6ff"}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-xs font-bold text-white truncate">
+                            {rv.tagged_name || rv.name}
+                          </span>
+                          {rv.is_official && (
+                            <span className="rounded bg-[#f97316] text-[#110a08] px-1.5 text-[9px] font-extrabold uppercase">
+                              🔥 OFICIAL
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[10px] text-[#9cb5cc] truncate">
+                          {rv.rivalry_title || `${rv.region} • ${rv.meetings_total} confrontos (${rv.camp_meetings} Camp)`}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0 font-num text-xs">
+                      <span className="text-[#3dd68c] font-bold">{rv.user_wins}V</span>
+                      <span className="text-[#6f8ba6]"> – </span>
+                      <span className="text-[#ff6b81] font-bold">{rv.opp_wins}D</span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </Panel>
+          )}
+
           {/* Attributes & Legend Mastery */}
           <Panel title="Atributos & Lendas Principais">
             <div className="space-y-2.5">
@@ -929,33 +1116,88 @@ export function PlayerProfilePage({
               <StatBar label="Edgeguard" value={p.edgeguard} />
               <StatBar label="Mental" value={p.mental} />
               <StatBar label="Teamplay" value={p.teamplay} />
+              <StatBar
+                label={`Fator LAN (${p.lan_badge?.short || "Presencial"})`}
+                value={p.lan_factor ?? 75}
+                color="bg-[#f59e0b]"
+              />
             </div>
 
             {legend_mastery.length > 0 && (
               <div className="mt-4 pt-3 border-t border-[#223950]">
-                <div className="text-[10px] uppercase text-[#7ae4e7] mb-2">Maestria de Lendas</div>
-                <div className="flex flex-wrap gap-2">
-                  {legend_mastery.slice(0, 6).map((lm: any) => (
-                    <div
-                      key={lm.legend_name}
-                      className="rounded-lg bg-[#0d1926] border border-[#284561] px-2.5 py-1.5 flex items-center gap-2 text-xs"
-                    >
-                      <LegendAvatar
-                        src={lm.portrait_url}
-                        name={lm.legend_name}
-                        size="xs"
-                        borderColor={lm.level >= 100 ? "#f8ce46" : "#38b6ff"}
-                      />
-                      <span className="text-white">{lm.legend_name}</span>
-                      <span
-                        className={`font-num text-[10px] font-bold ${
-                          lm.level >= 100 ? "text-[#f8ce46]" : "text-[#7ae4e7]"
+                <div className="flex items-center justify-between gap-2 mb-2.5">
+                  <span className="text-[10px] uppercase text-[#7ae4e7] font-bold">
+                    Top {Math.min(5, legend_mastery.length)} Maestria de Lendas (XP ao vivo)
+                  </span>
+                  <span className="text-[10px] text-[#7c97b0]">Evolui conforme joga</span>
+                </div>
+                <div className="space-y-2">
+                  {legend_mastery.slice(0, 6).map((lm: any, idx: number) => {
+                    const isLv100 = Number(lm.level || 1) >= 100;
+                    const prog = typeof lm.progress_pct === "number" ? lm.progress_pct : isLv100 ? 100 : 45;
+                    const isMain = Boolean(lm.is_main || lm.legend_name === p.main_legend);
+                    return (
+                      <div
+                        key={lm.legend_name}
+                        className={`rounded-lg border px-2.5 py-2 flex items-center gap-2.5 text-xs ${
+                          isMain
+                            ? "bg-[#122638] border-[#38b6ff]/70"
+                            : "bg-[#0d1926] border-[#253e57]"
                         }`}
                       >
-                        Nv.{lm.level}
-                      </span>
-                    </div>
-                  ))}
+                        <span className="font-num text-[10px] text-[#6f8ba6] w-4 shrink-0">#{idx + 1}</span>
+                        <LegendAvatar
+                          src={lm.portrait_url}
+                          name={lm.legend_name}
+                          size="xs"
+                          borderColor={isLv100 ? "#f8ce46" : isMain ? "#38b6ff" : "#304f6b"}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className={`font-semibold truncate ${isLv100 ? "text-[#f8ce46]" : "text-white"}`}>
+                                {lm.legend_name}
+                              </span>
+                              {isMain && (
+                                <span className="rounded bg-[#38b6ff]/20 border border-[#38b6ff]/60 text-[#7ae4e7] px-1 text-[9px] uppercase shrink-0">
+                                  Main
+                                </span>
+                              )}
+                              {lm.weapon1 && lm.weapon2 && (
+                                <span className="text-[10px] text-[#7c97b0] hidden sm:inline truncate">
+                                  {lm.weapon1} / {lm.weapon2}
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className={`font-num text-[11px] font-bold shrink-0 ${
+                                isLv100 ? "text-[#f8ce46]" : "text-[#7ae4e7]"
+                              }`}
+                            >
+                              Nv.{lm.level}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center gap-2">
+                            <div className="flex-1 h-1.5 rounded-full bg-[#15283a] overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  isLv100
+                                    ? "bg-gradient-to-r from-[#f59e0b] to-[#ffd700]"
+                                    : "bg-gradient-to-r from-[#38b6ff] to-[#7ae4e7]"
+                                }`}
+                                style={{ width: `${Math.max(4, Math.min(100, prog))}%` }}
+                              />
+                            </div>
+                            {typeof lm.xp === "number" && lm.xp > 0 && (
+                              <span className="font-num text-[9px] text-[#7c97b0] shrink-0">
+                                {lm.xp.toLocaleString("pt-BR")} XP
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
@@ -1248,6 +1490,51 @@ export function PlayerProfilePage({
                   <MessageCircle className="w-4 h-4" /> Abrir Chat
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {regenFoundInfo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border-2 border-[#38bdf8] bg-gradient-to-b from-[#0d2236] via-[#0c1828] to-[#08111c] shadow-[0_0_45px_rgba(56,189,248,0.35)] overflow-hidden">
+            <div className="px-5 py-3.5 bg-gradient-to-r from-[#0e3452] to-[#172245] border-b border-[#38bdf8]/40 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-[#7ae4e7] text-xs font-extrabold uppercase tracking-wider">
+                <Sparkles className="w-4 h-4 text-[#ffd700]" /> Descoberta Rara no Circuito
+              </div>
+              <button
+                type="button"
+                onClick={() => setRegenFoundInfo(null)}
+                className="text-[#9cb5cc] hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 text-center space-y-4">
+              <div className="flex justify-center">
+                <LegendAvatar
+                  src={regenFoundInfo.portrait}
+                  name={regenFoundInfo.legend}
+                  size="lg"
+                  borderColor="#ffd700"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <div className="text-lg font-extrabold text-[#ffd700] uppercase tracking-wide">
+                  ✨ Você encontrou um Regen!
+                </div>
+                <p className="text-xs text-[#cfe4f5] leading-relaxed">
+                  <strong className="text-white">{regenFoundInfo.name}</strong> ({regenFoundInfo.region} • Main{" "}
+                  <strong className="text-[#7ae4e7]">{regenFoundInfo.legend}</strong>) é um raro talento gerado pela nova geração do circuito!
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRegenFoundInfo(null)}
+                className="w-full brawl-btn-gold py-2.5 text-xs uppercase cursor-pointer"
+              >
+                Incrível! Continuar
+              </button>
             </div>
           </div>
         </div>

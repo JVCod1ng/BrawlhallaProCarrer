@@ -86,15 +86,24 @@ def perform_ranked_split_reset(
     now: str,
 ) -> dict:
     """
-    Executes the Semi-Annual Ranked Split Reset (Post-Midseason & Post-BCX):
-      - Every player loses ~60% of ELO above 1000 on 1v1, Individual 2v2, and 2v2 Team ELOs!
-      - Resets split W-L counters so the Valhallan 100-wins race restarts cleanly!
-      - User enters a fresh 1v1 MD10 (0/10) AND all user duos enter a fresh 2v2 MD10 (0/10)!
+    Executes the Semi-Annual Ranked Split Reset (Post-Midseason & Post-BCX) — v0.17.0:
+      1) BEFORE resetting Peak ELO & W-L: crowns the Semi-Annual Top 20 HLTV Awards + Breakout + Best 2v2 Duo!
+      2) Soft-resets ~60% of ELO above 1000 across 1v1, Individual 2v2, Team 2v2 & 3v3 + opens fresh MD10s!
+      3) AFTER reset: triggers Independent Seasonal Meta Shift + Weapon-Continuity Pro Main Migrations!
     """
-    career = conn.execute("SELECT user_player_id, ranked_split FROM careers WHERE id = ?", (career_id,)).fetchone()
+    career = conn.execute(
+        "SELECT user_player_id, ranked_split, region, bootcamp_region, bootcamp_weeks_remaining FROM careers WHERE id = ?",
+        (career_id,),
+    ).fetchone()
     if not career:
         return {}
     uid = career["user_player_id"]
+    active_reg = _effective_user_region(career)
+
+    # 1. Crown Semi-Annual Top 20 HLTV Awards BEFORE Peak ELO & W-L reset clears the semester!
+    from app.engine.awards import generate_semester_hltv_awards
+    hltv_awards = generate_semester_hltv_awards(conn, career_id, split_key, iso_date, season, week, now)
+
     u_before = conn.execute(
         "SELECT elo_1v1, COALESCE(elo_2v2_individual, elo_2v2, 1500) AS ind2 FROM players WHERE id = ?",
         (uid,),
@@ -203,6 +212,35 @@ def perform_ranked_split_reset(
             now,
         ),
     )
+    # 3. Trigger Independent Seasonal Meta Shift + Weapon-Continuity Pro Main Migrations for the new Split!
+    from app.engine.meta_2v2 import apply_seasonal_meta_shift
+    meta_shift = apply_seasonal_meta_shift(
+        conn=conn,
+        career_id=career_id,
+        split_key=split_key,
+        split_label=split_label,
+        season=season,
+        week=week,
+        event_date=iso_date,
+        active_region=active_reg,
+        rng=random.Random(),
+    )
+
+    # 4. Scarce & Secret Regen Cycle + Matched Retirements (Strong regions every 6m; Medium/Weak every 12m Post-BCX!)
+    from app.engine.longevity import run_split_regen_cycle
+    regen_res = run_split_regen_cycle(
+        conn=conn,
+        career_id=career_id,
+        split_key=split_key,
+        is_full_season_reset=("-bcx" in split_key),
+        iso_date=iso_date,
+        season=season,
+        week=week,
+        active_region=active_reg,
+        rng=random.Random(),
+        now=now,
+    )
+
     return {
         "split_key": split_key,
         "split_label": split_label,
@@ -211,6 +249,9 @@ def perform_ranked_split_reset(
         "new_elo_1v1": new_u_1v1,
         "old_elo_2v2_ind": old_ind2,
         "new_elo_2v2_ind": new_u_ind2,
+        "hltv_awards": hltv_awards,
+        "meta_shift": meta_shift,
+        "regen_cycle": regen_res,
     }
 
 
@@ -224,6 +265,26 @@ def _effective_user_region(career: sqlite3.Row) -> str:
     if career["bootcamp_region"] and (career["bootcamp_weeks_remaining"] or 0) > 0:
         return career["bootcamp_region"]
     return career["region"]
+
+
+def effective_player_region(player_row: sqlite3.Row) -> str:
+    keys = player_row.keys() if hasattr(player_row, "keys") else []
+    b_reg = player_row["bootcamp_region"] if "bootcamp_region" in keys else None
+    b_wks = int(player_row["bootcamp_weeks_remaining"] or 0) if "bootcamp_weeks_remaining" in keys else 0
+    if b_reg and b_wks > 0:
+        return str(b_reg)
+    return str(player_row["region"] or "BRZ")
+
+
+def assert_same_active_server(career: sqlite3.Row, target_player: sqlite3.Row) -> None:
+    """Blocks pairing or queueing with an out-of-server player unless the user is currently Bootcamping there."""
+    u_reg = _effective_user_region(career)
+    t_reg = effective_player_region(target_player)
+    if t_reg != u_reg:
+        raise ValueError(
+            f"Este jogador pertence ao servidor {t_reg}, para jogar com ele, você precisa estar lá. "
+            f"Você pode fazer um Bootcamp em {t_reg} na aba ORG!"
+        )
 
 
 def launch_single_tournament(
@@ -270,19 +331,32 @@ def launch_single_tournament(
     variant = ev.get("variant", "standard")
     edition = int(ev["edition_number"])
 
+    # Authentic BCX Fri/Sat/Sun Schedule:
+    #   - Friday (2v2): plays down to Top 4, pauses Top 4 for Championship Sunday (+2d)
+    #   - Saturday (1v1): plays down to Top 8, pauses Top 8 for Championship Sunday (+1d)
+    bcx_stage = None
+    bcx_unlock_date = None
+    if ev["tier"] == "bcx" and ev["format"] == "double_elimination":
+        if mode == "2v2":
+            bcx_stage = "day1_locked"
+            bcx_unlock_date = (d_obj + timedelta(days=2)).isoformat()
+        elif mode == "1v1":
+            bcx_stage = "day1_locked"
+            bcx_unlock_date = (d_obj + timedelta(days=1)).isoformat()
+
     cur = conn.execute(
         """
         INSERT INTO tournaments (
             career_id, season, week, event_date, name, tier, mode, format, region, banner_image,
             bracket_size, prize_pool, points_pool, best_of_early, best_of_finals,
-            game_mode_variant, edition_number, series_key, status
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'upcoming')
+            game_mode_variant, edition_number, series_key, bcx_stage, bcx_unlock_date, status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'upcoming')
         """,
         (
             career_id, season, week, iso_date, t_name, ev["tier"], mode, ev["format"],
             active_region if ev["scope"] == "regional" else "GLOBAL",
             banner, target_size, prize, ev["points"], ev["bo_early"], ev["bo_finals"],
-            variant, edition, ev["series_key"],
+            variant, edition, ev["series_key"], bcx_stage, bcx_unlock_date,
         ),
     )
     tid = cur.lastrowid
@@ -861,14 +935,19 @@ def _seed_3v3_entries(
     active_region: str,
     include_user: bool = True,
 ) -> dict[int, int]:
-    """Selects 3v3 tournament field (Standard 3v3 & 3v3 Crew Battle) seeded by Power Ranking (PR)!"""
+    """
+    Selects 3v3 tournament field (Standard 3v3, 3v3 Crew Battle & Brawl World Cup!):
+      - For Global Brawl World Cup (`scope == 'global'`, `target_trios == 32`):
+        Selects the TOP 4 TRIOS from EACH of 8 competitive regions (8 x 4 = 32 trios)!
+      - For Regional 3v3 / Crew Battle: seeds top regional trios by PR!
+    """
     career_id = career["id"]
     user_id = career["user_player_id"]
 
     user_trio = (
         conn.execute(
             """
-            SELECT id, team_name, elo_3v3, pr_score, player1_id, player2_id, player3_id FROM trios
+            SELECT id, team_name, region, elo_3v3, pr_score, player1_id, player2_id, player3_id FROM trios
             WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
             ORDER BY is_camp_trio DESC, elo_3v3 DESC, id DESC LIMIT 1
             """,
@@ -877,6 +956,97 @@ def _seed_3v3_entries(
         if include_user
         else None
     )
+
+    used_pids: set[int] = set()
+    if user_trio:
+        used_pids.update([user_trio["player1_id"], user_trio["player2_id"], user_trio["player3_id"]])
+
+    # Special Inter-Regional Brawl World Cup Seeding: EXACTLY Top 4 Trios from each of 8 Regions (= 32 trios!)
+    if scope == "global" and target_trios >= 32:
+        wc_regions = ["BRZ", "US-E", "US-W", "EU", "MENA", "SEA", "AUS", "SAF"]
+        if active_region not in wc_regions:
+            wc_regions[-1] = active_region
+        wc_field: list[dict] = []
+
+        for reg in wc_regions:
+            reg_picked: list[dict] = []
+            if user_trio and reg == active_region:
+                reg_picked.append(
+                    {
+                        "id": user_trio["id"],
+                        "team_name": f"[{reg}] {user_trio['team_name']}" if not str(user_trio["team_name"]).startswith("[") else user_trio["team_name"],
+                        "elo_3v3": int(user_trio["elo_3v3"]),
+                        "pr_score": float(user_trio["pr_score"] or 0.0),
+                    }
+                )
+            need_reg = 4 - len(reg_picked)
+            reg_trios = conn.execute(
+                """
+                SELECT id, team_name, elo_3v3, pr_score, player1_id, player2_id, player3_id
+                FROM trios
+                WHERE career_id = ? AND is_active = 1 AND region = ?
+                  AND player1_id != ? AND player2_id != ? AND player3_id != ?
+                ORDER BY pr_score DESC, elo_3v3 DESC
+                LIMIT 16
+                """,
+                (career_id, reg, user_id, user_id, user_id),
+            ).fetchall()
+            for tr in reg_trios:
+                if len(reg_picked) >= 4:
+                    break
+                t_set = {tr["player1_id"], tr["player2_id"], tr["player3_id"]}
+                if not (t_set & used_pids):
+                    used_pids.update(t_set)
+                    reg_picked.append(
+                        {
+                            "id": tr["id"],
+                            "team_name": f"[{reg}] {tr['team_name']}" if not str(tr["team_name"]).startswith("[") else tr["team_name"],
+                            "elo_3v3": int(tr["elo_3v3"]),
+                            "pr_score": float(tr["pr_score"] or 0.0),
+                        }
+                    )
+            if len(reg_picked) < 4:
+                miss_reg = 4 - len(reg_picked)
+                solos = conn.execute(
+                    """
+                    SELECT id, name, elo_1v1, pr_score_1v1 FROM players
+                    WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND region = ?
+                    ORDER BY pr_score_1v1 DESC, overall DESC, elo_1v1 DESC
+                    LIMIT ?
+                    """,
+                    (career_id, reg, miss_reg * 3 + 24),
+                ).fetchall()
+                free_s = [r for r in solos if r["id"] not in used_pids]
+                for i in range(0, min(len(free_s) - 2, miss_reg * 3), 3):
+                    a, b, c = free_s[i], free_s[i + 1], free_s[i + 2]
+                    used_pids.update([a["id"], b["id"], c["id"]])
+                    avg_e = round((a["elo_1v1"] + b["elo_1v1"] + c["elo_1v1"]) / 3.0)
+                    avg_pr = round((float(a["pr_score_1v1"] or 0) + float(b["pr_score_1v1"] or 0) + float(c["pr_score_1v1"] or 0)) / 3.0, 1)
+                    tname = f"[{reg}] {a['name']} / {b['name']} / {c['name']}"
+                    cur_t = conn.execute(
+                        """
+                        INSERT INTO trios (
+                            career_id, player1_id, player2_id, player3_id, team_name, region,
+                            chemistry, elo_3v3, peak_elo_3v3, md10_games, md10_completed,
+                            wins, losses, pr_score, is_camp_trio, is_active, formed_week
+                        ) VALUES (?, ?, ?, ?, ?, ?, 74, ?, ?, 10, 1, 0, 0, ?, 0, 0, ?)
+                        """,
+                        (career_id, a["id"], b["id"], c["id"], tname, reg, avg_e, avg_e, avg_pr, career["week"]),
+                    )
+                    reg_picked.append({"id": cur_t.lastrowid, "team_name": tname, "elo_3v3": avg_e, "pr_score": avg_pr})
+            wc_field.extend(reg_picked[:4])
+
+        wc_field.sort(key=lambda t: (float(t["pr_score"] or 0.0), int(t["elo_3v3"])), reverse=True)
+        wc_field = wc_field[:32]
+        conn.executemany(
+            "INSERT INTO tournament_entries (tournament_id, seed, trio_id, entry_name) VALUES (?, ?, ?, ?)",
+            [(tournament_id, seed, t["id"], t["team_name"]) for seed, t in enumerate(wc_field, start=1)],
+        )
+        rows = conn.execute(
+            "SELECT id, seed FROM tournament_entries WHERE tournament_id = ? ORDER BY seed ASC",
+            (tournament_id,),
+        ).fetchall()
+        return {r["seed"]: r["id"] for r in rows}
 
     need_npc = (target_trios - 1) if user_trio else target_trios
     if scope == "regional":
@@ -1000,6 +1170,7 @@ def _ensure_user_ranked_trio(
 ) -> sqlite3.Row:
     career_id = career["id"]
     uid = user["id"]
+    trow = None
     if trio_id is not None:
         trow = conn.execute(
             """
@@ -1008,21 +1179,27 @@ def _ensure_user_ranked_trio(
             """,
             (int(trio_id), career_id, uid, uid, uid),
         ).fetchone()
-        if trow:
-            if not trow["is_active"]:
-                conn.execute("UPDATE trios SET is_active = 1 WHERE id = ?", (trow["id"],))
-                trow = conn.execute("SELECT * FROM trios WHERE id = ?", (trow["id"],)).fetchone()
-            return trow
-    trow = conn.execute(
-        """
-        SELECT * FROM trios
-        WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
-        ORDER BY is_camp_trio DESC, id DESC LIMIT 1
-        """,
-        (career_id, uid, uid, uid),
-    ).fetchone()
+        if trow and not trow["is_active"]:
+            conn.execute("UPDATE trios SET is_active = 1 WHERE id = ?", (trow["id"],))
+            trow = conn.execute("SELECT * FROM trios WHERE id = ?", (trow["id"],)).fetchone()
+    if trow is None:
+        trow = conn.execute(
+            """
+            SELECT * FROM trios
+            WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+            ORDER BY is_camp_trio DESC, id DESC LIMIT 1
+            """,
+            (career_id, uid, uid, uid),
+        ).fetchone()
     if not trow:
         raise ValueError("Você precisa de um Trio 3v3 ativo na aba Trio 3v3 para jogar Ranked 3v3!")
+
+    # Block queueing 3v3 if any partner belongs to another server (unless Bootcamp matches!)
+    for pid in (trow["player1_id"], trow["player2_id"], trow["player3_id"]):
+        if pid and int(pid) != uid:
+            p_row = conn.execute("SELECT * FROM players WHERE id = ?", (pid,)).fetchone()
+            if p_row:
+                assert_same_active_server(career, p_row)
     return trow
 
 
@@ -1035,8 +1212,18 @@ def _ensure_user_ranked_duo(
     """Resolves the user's selected 2v2 partner duo (Camp Duo by default, OR any extra Ranked partner / Friend with separate ELO!)."""
     career_id = career["id"]
     uid = user["id"]
+    active_region = _effective_user_region(career)
+
     if partner_id is not None and int(partner_id) != uid:
         pid = int(partner_id)
+        partner = conn.execute(
+            "SELECT * FROM players WHERE id = ? AND career_id = ? AND is_user = 0",
+            (pid, career_id),
+        ).fetchone()
+        if not partner:
+            raise ValueError("Parceiro 2v2 não encontrado!")
+        assert_same_active_server(career, partner)
+
         drow = conn.execute(
             """
             SELECT * FROM duos
@@ -1053,12 +1240,6 @@ def _ensure_user_ranked_duo(
             return drow
 
         # Allow instant Ranked 2v2 pairing with a Friend or Same-ORG teammate (separate new duo starting MD10 at 1500!)
-        partner = conn.execute(
-            "SELECT * FROM players WHERE id = ? AND career_id = ? AND is_user = 0",
-            (pid, career_id),
-        ).fetchone()
-        if not partner:
-            raise ValueError("Parceiro 2v2 não encontrado!")
         is_friend = bool(
             conn.execute("SELECT 1 FROM friends WHERE career_id = ? AND player_id = ?", (career_id, pid)).fetchone()
         )
@@ -1072,7 +1253,7 @@ def _ensure_user_ranked_duo(
                 md10_games, md10_completed, wins, losses, is_camp_duo, is_active, formed_week
             ) VALUES (?, ?, ?, ?, ?, ?, 1500, 0, NULL, 0, 0, 0, 0, 0, 1, ?)
             """,
-            (career_id, uid, pid, f"{user['name']} & {partner['name']}", user["region"], start_chem, career["week"]),
+            (career_id, uid, pid, f"{user['name']} & {partner['name']}", active_region, start_chem, career["week"]),
         )
         return conn.execute("SELECT * FROM duos WHERE id = ?", (cur.lastrowid,)).fetchone()
 
@@ -1086,7 +1267,35 @@ def _ensure_user_ranked_duo(
     ).fetchone()
     if not user_duo:
         raise ValueError("Você precisa de um parceiro 2v2 ativo no Duo Hub para entrar na fila Ranked 2v2!")
+
+    p_id = user_duo["player2_id"] if user_duo["player1_id"] == uid else user_duo["player1_id"]
+    p_row = conn.execute("SELECT * FROM players WHERE id = ?", (p_id,)).fetchone()
+    if p_row:
+        assert_same_active_server(career, p_row)
     return user_duo
+
+
+def _recent_ranked_opponent_ids(
+    conn: sqlite3.Connection,
+    career_id: int,
+    mode: str,
+    limit: int = 4,
+) -> set[int]:
+    rows = conn.execute(
+        """
+        SELECT p2_a_id, p2_b_id FROM series
+        WHERE career_id = ? AND tournament_id IS NULL AND involves_user = 1 AND mode = ?
+        ORDER BY id DESC LIMIT ?
+        """,
+        (career_id, mode, limit),
+    ).fetchall()
+    out: set[int] = set()
+    for r in rows:
+        if r["p2_a_id"]:
+            out.add(int(r["p2_a_id"]))
+        if r["p2_b_id"]:
+            out.add(int(r["p2_b_id"]))
+    return out
 
 
 def create_ranked_series(
@@ -1096,23 +1305,30 @@ def create_ranked_series(
     best_of: int = 1,
     partner_id: Optional[int] = None,
     trio_id: Optional[int] = None,
+    exclude_opp_ids: Optional[set[int]] = None,
+    allow_live_api: bool = True,
 ) -> int:
     """
-    Creates a Ranked 1v1, Ranked 2v2 OR Ranked 3v3 match (NO Map Striking! Daily cap: 20 games/day):
-      - Supports queueing 2v2 with ANY active partner / Friend via `partner_id` (each pair keeps its own ELO & MD10!)
-      - Supports queueing 3v3 with ANY active Trio via `trio_id`!
+    Creates a Ranked 1v1, Ranked 2v2 OR Ranked 3v3 match (STRICT Regional Matchmaking + Opponent Diversity!):
+      - ALWAYS matches strictly inside `_effective_user_region(career)` (Bootcamp-aware!), NEVER leaking foreign servers!
+      - Widens local ELO/MMR band cleanly until >= 8 distinct local opponents exist AND avoids repeating the last 4 opponents!
+      - Supports queueing 2v2 with ANY same-server partner / Friend via `partner_id` (each pair keeps its own ELO & MD10!)
+      - Supports queueing 3v3 with ANY same-server active Trio via `trio_id`!
     """
     career = conn.execute("SELECT * FROM careers WHERE id = ?", (career_id,)).fetchone()
     if (career["ranked_matches_this_week"] or 0) >= DAILY_RANKED_LIMIT:
         raise ValueError(f"Limite de {DAILY_RANKED_LIMIT} jogos Ranked por dia atingido. Avance o dia para continuar!")
 
     user = conn.execute("SELECT * FROM players WHERE id = ?", (career["user_player_id"],)).fetchone()
+    active_region = _effective_user_region(career)
     bo = 3 if best_of == 3 else 1
+    recent_opps = _recent_ranked_opponent_ids(conn, career_id, mode, limit=4)
+    if exclude_opp_ids:
+        recent_opps.update(int(x) for x in exclude_opp_ids)
 
     if mode == "3v3":
         user_trio = _ensure_user_ranked_trio(conn, career, user, trio_id=trio_id)
         u_pids = [user_trio["player1_id"], user_trio["player2_id"], user_trio["player3_id"]]
-        # Put user first so p1_a_id is always user
         partners_3 = [pid for pid in u_pids if pid != user["id"]]
         p1a_id, p1b_id, p1c_id = user["id"], partners_3[0], partners_3[1]
         mmr_rows = conn.execute(
@@ -1120,21 +1336,41 @@ def create_ranked_series(
             (p1a_id, p1b_id, p1c_id),
         ).fetchall()
         team_mmr = round(sum(r["e3"] for r in mmr_rows) / max(1, len(mmr_rows)))
-        opp_trios = conn.execute(
-            """
-            SELECT t.* FROM trios t
-            WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ? AND t.region = ?
-              AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
-              AND t.elo_3v3 BETWEEN ? AND ?
-            ORDER BY RANDOM() LIMIT 12
-            """,
-            (
-                career_id, user_trio["id"], career["region"],
-                p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
-                team_mmr - 320, team_mmr + 320,
-            ),
-        ).fetchall()
+
+        opp_trios: list[sqlite3.Row] = []
+        for band in (300, 560, 950):
+            opp_trios = conn.execute(
+                """
+                SELECT t.* FROM trios t
+                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ? AND t.region = ?
+                  AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
+                  AND t.elo_3v3 BETWEEN ? AND ?
+                ORDER BY RANDOM() LIMIT 18
+                """,
+                (
+                    career_id, user_trio["id"], active_region,
+                    p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
+                    team_mmr - band, team_mmr + band,
+                ),
+            ).fetchall()
+            if len(opp_trios) >= 6:
+                break
+        if len(opp_trios) < 4:
+            opp_trios = conn.execute(
+                """
+                SELECT t.* FROM trios t
+                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ? AND t.region = ?
+                  AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
+                ORDER BY ABS(t.elo_3v3 - ?) ASC LIMIT 16
+                """,
+                (
+                    career_id, user_trio["id"], active_region,
+                    p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
+                    team_mmr,
+                ),
+            ).fetchall()
         if not opp_trios:
+            # Ultra-rare safety fallback ONLY if a tiny test DB has 0 trios in active_region
             opp_trios = conn.execute(
                 """
                 SELECT t.* FROM trios t
@@ -1148,7 +1384,9 @@ def create_ranked_series(
                     team_mmr,
                 ),
             ).fetchall()
-        chosen_trio = random.choice(opp_trios)
+
+        fresh_trios = [t for t in opp_trios if int(t["player1_id"]) not in recent_opps]
+        chosen_trio = random.choice(fresh_trios or opp_trios)
         md10_tag = f" • MD10 ({user_trio['md10_games'] + 1}/10)" if not user_trio["md10_completed"] else ""
         label = f"Ranked 3v3{' (MD3)' if bo == 3 else ''}{md10_tag}"
         cur = conn.execute(
@@ -1179,20 +1417,38 @@ def create_ranked_series(
         part_ind2 = int(partner["ind2"]) if partner else 1500
         team_mmr = round((user_ind2 + part_ind2) / 2.0)
 
-        opp_duos = conn.execute(
-            """
-            SELECT d.*,
-                   (COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0 AS opp_mmr
-            FROM duos d
-            JOIN players p1 ON p1.id = d.player1_id
-            JOIN players p2 ON p2.id = d.player2_id
-            WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ? AND d.region = ?
-              AND d.player1_id NOT IN (?, ?) AND d.player2_id NOT IN (?, ?)
-              AND ((COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0) BETWEEN ? AND ?
-            ORDER BY RANDOM() LIMIT 12
-            """,
-            (career_id, user_duo["id"], career["region"], user["id"], p_id, user["id"], p_id, team_mmr - 280, team_mmr + 280),
-        ).fetchall()
+        opp_duos: list[sqlite3.Row] = []
+        for band in (280, 500, 880):
+            opp_duos = conn.execute(
+                """
+                SELECT d.*,
+                       (COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0 AS opp_mmr
+                FROM duos d
+                JOIN players p1 ON p1.id = d.player1_id
+                JOIN players p2 ON p2.id = d.player2_id
+                WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ? AND d.region = ?
+                  AND d.player1_id NOT IN (?, ?) AND d.player2_id NOT IN (?, ?)
+                  AND ((COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0) BETWEEN ? AND ?
+                ORDER BY RANDOM() LIMIT 20
+                """,
+                (career_id, user_duo["id"], active_region, user["id"], p_id, user["id"], p_id, team_mmr - band, team_mmr + band),
+            ).fetchall()
+            if len(opp_duos) >= 8:
+                break
+        if len(opp_duos) < 6:
+            opp_duos = conn.execute(
+                """
+                SELECT d.*
+                FROM duos d
+                JOIN players p1 ON p1.id = d.player1_id
+                JOIN players p2 ON p2.id = d.player2_id
+                WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ? AND d.region = ?
+                  AND d.player1_id NOT IN (?, ?) AND d.player2_id NOT IN (?, ?)
+                ORDER BY ABS(((COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0) - ?) ASC
+                LIMIT 20
+                """,
+                (career_id, user_duo["id"], active_region, user["id"], p_id, user["id"], p_id, team_mmr),
+            ).fetchall()
         if not opp_duos:
             opp_duos = conn.execute(
                 """
@@ -1208,7 +1464,11 @@ def create_ranked_series(
                 (career_id, user_duo["id"], user["id"], p_id, user["id"], p_id, team_mmr),
             ).fetchall()
 
-        chosen_duo = random.choice(opp_duos)
+        fresh_duos = [
+            d for d in opp_duos
+            if int(d["player1_id"]) not in recent_opps and int(d["player2_id"]) not in recent_opps
+        ]
+        chosen_duo = random.choice(fresh_duos or opp_duos)
         md10_tag = f" • MD10 ({user_duo['md10_games'] + 1}/10)" if not user_duo["md10_completed"] else ""
         label = f"Ranked 2v2{' (MD3)' if bo == 3 else ''}{md10_tag}"
 
@@ -1223,23 +1483,29 @@ def create_ranked_series(
             (career_id, label, bo, user["id"], p_id, chosen_duo["player1_id"], chosen_duo["player2_id"]),
         )
     else:
-        candidates = conn.execute(
-            """
-            SELECT * FROM players
-            WHERE career_id = ? AND is_user = 0 AND region = ?
-              AND elo_1v1 BETWEEN ? AND ?
-            ORDER BY RANDOM() LIMIT 12
-            """,
-            (career_id, career["region"], user["elo_1v1"] - 250, user["elo_1v1"] + 250),
-        ).fetchall()
-        if not candidates:
+        candidates: list[sqlite3.Row] = []
+        for band in (240, 460, 820):
             candidates = conn.execute(
                 """
                 SELECT * FROM players
-                WHERE career_id = ? AND is_user = 0 AND region = ?
-                ORDER BY ABS(elo_1v1 - ?) ASC LIMIT 10
+                WHERE career_id = ? AND is_user = 0
+                  AND (region = ? OR (bootcamp_region = ? AND bootcamp_weeks_remaining > 0))
+                  AND elo_1v1 BETWEEN ? AND ?
+                ORDER BY RANDOM() LIMIT 24
                 """,
-                (career_id, career["region"], user["elo_1v1"]),
+                (career_id, active_region, active_region, user["elo_1v1"] - band, user["elo_1v1"] + band),
+            ).fetchall()
+            if len(candidates) >= 8:
+                break
+        if len(candidates) < 6:
+            candidates = conn.execute(
+                """
+                SELECT * FROM players
+                WHERE career_id = ? AND is_user = 0
+                  AND (region = ? OR (bootcamp_region = ? AND bootcamp_weeks_remaining > 0))
+                ORDER BY ABS(elo_1v1 - ?) ASC LIMIT 20
+                """,
+                (career_id, active_region, active_region, user["elo_1v1"]),
             ).fetchall()
         if not candidates:
             candidates = conn.execute(
@@ -1247,8 +1513,9 @@ def create_ranked_series(
                 (career_id, user["elo_1v1"]),
             ).fetchall()
 
-        chosen = random.choice(candidates)
-        if chosen["brawlhalla_id"] and not chosen["stats_enriched"]:
+        fresh_cands = [c for c in candidates if int(c["id"]) not in recent_opps]
+        chosen = random.choice(fresh_cands or candidates)
+        if allow_live_api and chosen["brawlhalla_id"] and not chosen["stats_enriched"]:
             live_legs = fetch_single_player_legend_sync(chosen["brawlhalla_id"])
             if live_legs:
                 m_leg, s_leg = live_legs
@@ -1287,9 +1554,10 @@ def spam_ranked_session(
     trio_id: Optional[int] = None,
 ) -> dict:
     """
-    "Spammar Ranked": simulates the ENTIRE remaining daily Ranked limit (or `count`) in a single batch
-    for 1v1, 2v2 OR 3v3!
+    "Spammar Ranked": simulates the ENTIRE remaining daily Ranked limit (or `count`) in a single fast batch (<0.4s!)
+    for 1v1, 2v2 OR 3v3 — with strict regional matching and rolling opponent diversity!
     """
+    from collections import deque
     from app.data.legends import legend_portrait_url
     from app.engine.brackets import record_game_and_advance
     from app.engine.ranks import format_tagged_name
@@ -1327,10 +1595,24 @@ def spam_ranked_session(
     total_kos = 0
     total_falls = 0
     last_leg_xp = None
+    recent_opps: deque[int] = deque(maxlen=5)
 
     for idx in range(1, to_play + 1):
-        sid = create_ranked_series(conn, career_id, mode=mode, best_of=1, partner_id=partner_id, trio_id=trio_id)
+        sid = create_ranked_series(
+            conn,
+            career_id,
+            mode=mode,
+            best_of=1,
+            partner_id=partner_id,
+            trio_id=trio_id,
+            exclude_opp_ids=set(recent_opps),
+            allow_live_api=False,
+        )
         s_row = conn.execute("SELECT * FROM series WHERE id = ?", (sid,)).fetchone()
+        if s_row and s_row["p2_a_id"]:
+            recent_opps.append(int(s_row["p2_a_id"]))
+        if s_row and s_row["p2_b_id"]:
+            recent_opps.append(int(s_row["p2_b_id"]))
         sim = simulate_single_game(conn, s_row, 1, user_energy=int(career["energy"] or 85), rng=rng)
         res = record_game_and_advance(
             conn=conn,
@@ -1648,25 +1930,31 @@ def advance_day(
             f"Você precisa Aceitar ou Recusar os convites de Campeonato nos E-mails antes de avançar o dia! ({titles})"
         )
 
-    # 2. Block if user still has an active tournament match waiting to be played
-    pending_user = conn.execute(
+    # 2. Block if user still has an active tournament match waiting to be played (ignoring BCX Finals locked for Sunday!)
+    from app.engine.brackets import bcx_day_phase_limit, compute_series_phase
+    pending_user_rows = conn.execute(
         """
-        SELECT s.id, t.name, s.round_label
+        SELECT s.id, s.bracket_section, s.round_num, s.round_label,
+               t.id AS tid, t.name, t.tier, t.mode, t.format, t.bracket_size, t.bcx_stage
         FROM series s
         JOIN tournaments t ON t.id = s.tournament_id
         WHERE s.career_id = ? AND s.involves_user = 1
           AND s.status IN ('ready', 'in_progress')
           AND t.status != 'completed'
-        LIMIT 1
         """,
         (career_id,),
-    ).fetchone()
-    if pending_user:
+    ).fetchall()
+    for pu in pending_user_rows:
+        bcx_lim = bcx_day_phase_limit(pu)
+        if bcx_lim is not None:
+            p_seq = compute_series_phase(pu["format"], int(pu["bracket_size"] or 16), pu["bracket_section"], pu["round_num"])
+            if p_seq > bcx_lim:
+                continue  # Locked until BCX Championship Sunday!
         raise ValueError(
-            f"Você ainda tem uma partida ativa em {pending_user['name']} ({pending_user['round_label']}). Jogue ou simule antes de avançar!"
+            f"Você ainda tem uma partida ativa em {pu['name']} ({pu['round_label']}). Jogue ou simule antes de avançar!"
         )
 
-    # Auto-finish any CPU-only / user-eliminated brackets still marked in_progress
+    # Auto-finish any CPU-only / user-eliminated brackets still marked in_progress (BCX locked brackets stop cleanly at Top 4 / Top 8!)
     open_tournaments = conn.execute(
         "SELECT id FROM tournaments WHERE career_id = ? AND status = 'in_progress'",
         (career_id,),
@@ -1698,8 +1986,12 @@ def advance_day(
         "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'sports_psychologist' AND purchased = 1",
         (career_id,),
     ).fetchone()
+    ergo = conn.execute(
+        "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'ergonomic_chair_setup' AND purchased = 1",
+        (career_id,),
+    ).fetchone()
     luxury = conn.execute(
-        "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'luxury_gaming_house' AND purchased = 1",
+        "SELECT 1 FROM upgrades WHERE career_id = ? AND code IN ('luxury_penthouse', 'luxury_gaming_house') AND purchased = 1",
         (career_id,),
     ).fetchone()
     from app.engine.relationships import (
@@ -1708,7 +2000,7 @@ def advance_day(
         progress_secret_duo_growth,
     )
     z_energy_bonus = get_zattana_energy_bonus(conn, career_id)["daily_bonus"]
-    daily_energy_rec = 10 + (3 if psych else 0) + (5 if luxury else 0) + z_energy_bonus
+    daily_energy_rec = 10 + (2 if ergo else 0) + (3 if psych else 0) + (5 if luxury else 0) + z_energy_bonus
 
     now = datetime.now().isoformat(timespec="seconds")
     rng = random.Random()
@@ -1758,6 +2050,11 @@ def advance_day(
                     now,
                 ),
             )
+            # Annual Generation Cycle: age +1, Veteran Retirements -> Hall of Fame, & 20 Newgen Prodigies!
+            from app.engine.longevity import run_annual_generation_cycle
+            run_annual_generation_cycle(
+                conn, career_id, next_d.year, iso_str, new_season, 1, active_region=active_region, rng=rng, now=now
+            )
 
         # Daily advance + daily training & daily ranked cap reset + passive daily energy recovery
         conn.execute(
@@ -1792,6 +2089,15 @@ def advance_day(
             ranked_reset_info = perform_ranked_split_reset(
                 conn, career_id, reset_key, reset_label, iso_str, new_season, new_week, now
             )
+
+        # Post-BCX Off-Season Roster Shuffle (Nov 24+, once per year!)
+        if next_d.month == 11 and next_d.day >= 24:
+            sh_yr = fresh_c["last_shuffle_year"] if "last_shuffle_year" in fresh_c.keys() else None
+            if sh_yr is None or int(sh_yr) < next_d.year:
+                from app.engine.longevity import run_post_bcx_roster_shuffle
+                run_post_bcx_roster_shuffle(
+                    conn, career_id, next_d.year, iso_str, new_season, new_week, active_region=active_region, rng=rng, now=now
+                )
 
         # Auto-read / auto-dismiss any unanswered Friend 2v2 callouts from previous days!
         conn.execute(
@@ -1841,6 +2147,13 @@ def advance_day(
             total_weekly_income += _settle_monday_personal_income(
                 conn, career_id, user_id, new_season, new_week, iso_str, now
             )
+            from app.engine.content_creator import (
+                maybe_trigger_pro_org_application,
+                settle_monday_creator_income,
+            )
+            total_weekly_income += settle_monday_creator_income(
+                conn, career_id, new_season, new_week, iso_str, now
+            )
             ws = simulate_world_week(
                 conn=conn,
                 career_id=career_id,
@@ -1872,23 +2185,69 @@ def advance_day(
             )
             total_org_net += float(org_set.get("org_net", 0.0))
 
+            # Living NPC ORG Economy (Super-ORG investor boom / buyout OR ORG crisis!) + Fame 85+ Pro Applications
+            from app.engine.org_manager import run_living_org_economy
+            run_living_org_economy(conn, career_id, new_season, new_week, iso_str, rng=rng, now=now)
+            maybe_trigger_pro_org_application(conn, career_id, iso_str, new_season, new_week, rng=rng, now=now)
+
             # Refresh active region after bootcamp countdown
             fresh_c = conn.execute("SELECT * FROM careers WHERE id = ?", (career_id,)).fetchone()
             active_region = _effective_user_region(fresh_c)
-
-            # Seasonal Brawlchemist Balance Patch (1st Monday of Mar, Jun, Sep, Dec) shifts 2v2 weapon meta & Pro picks!
-            if next_d.month in (3, 6, 9, 12) and next_d.day <= 7:
-                from app.engine.meta_2v2 import apply_brawlchemist_meta_patch
-                apply_brawlchemist_meta_patch(
-                    conn, career_id, new_season, new_week, event_date=iso_str, live_refresh=False, rng=rng
-                )
         else:
             # Tue-Sun lightweight micro ladder tick (subsample on big jumps > 14d so skipping months stays <0.5s!)
             if max_steps <= 14 or (step % 2 == 1):
-                mt = simulate_daily_micro_tick(conn, career_id, rng)
+                mt = simulate_daily_micro_tick(conn, career_id, rng, user_active_region=active_region)
                 agg_world_sim["players_simulated"] += int(mt.get("players_simulated", 0))
                 agg_world_sim["games_1v1"] += int(mt.get("games_1v1", 0))
                 agg_world_sim["duos_simulated"] += int(mt.get("duos_simulated", 0))
+
+        # BCX Championship Sunday Auto-Unlock: unlocks BOTH 2v2 Top 4 & 1v1 Top 8 finals on Sunday!
+        bcx_locked = conn.execute(
+            """
+            SELECT id, name, mode FROM tournaments
+            WHERE career_id = ? AND status = 'in_progress'
+              AND bcx_stage = 'day1_locked'
+              AND COALESCE(bcx_unlock_date, '') <= ?
+            """,
+            (career_id, iso_str),
+        ).fetchall()
+        if bcx_locked:
+            user_in_finals = False
+            for bt in bcx_locked:
+                conn.execute("UPDATE tournaments SET bcx_stage = 'finals_unlocked' WHERE id = ?", (bt["id"],))
+                auto_simulate_cpu_series(conn, bt["id"])
+                if conn.execute(
+                    "SELECT 1 FROM series WHERE tournament_id = ? AND involves_user = 1 AND status IN ('ready', 'in_progress') LIMIT 1",
+                    (bt["id"],),
+                ).fetchone():
+                    user_in_finals = True
+            conn.execute(
+                """
+                INSERT INTO news_feed (career_id, season, week, event_date, headline, summary, tag, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'BCX', ?)
+                """,
+                (
+                    career_id, new_season, new_week, iso_str,
+                    f"🏟️ CHAMPIONSHIP SUNDAY — FINAIS DO BCX {next_d.year} AO VIVO!",
+                    "O palco principal está pronto! Top 4 de Doubles (2v2) e Top 8 de Singles (1v1) acontecem hoje no encerramento do Mundial!",
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO inbox_messages (career_id, season, week, event_date, category, title, body, payload_json, status, created_at)
+                VALUES (?, ?, ?, ?, 'news', ?, ?, '{}', 'unread', ?)
+                """,
+                (
+                    career_id, new_season, new_week, iso_str,
+                    f"🏟️ BCX Championship Sunday ({next_d.year}) — Finais Liberadas!",
+                    "Chegou o Domingo do Mundial! As chaves do Top 4 (2v2) e Top 8 (1v1) da BCX foram destravadas na aba Camps para a reta final!",
+                    now,
+                ),
+            )
+            if user_in_finals:
+                stopped_reason = "bcx_championship_sunday"
+                break
 
         # Check scheduled tournaments on `iso_str`!
         day_events = get_events_on_date(iso_str, active_region)

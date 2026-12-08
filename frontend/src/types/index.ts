@@ -441,6 +441,25 @@ export interface Player {
     mental: number;
     teamplay: number;
   };
+  age?: number;
+  is_newgen?: number;
+  spawned_year?: number | null;
+  lan_factor?: number;
+  lan_badge?: {
+    label: string;
+    short: string;
+    color: string;
+    value: number;
+  };
+  career_phase?: "prime" | "normal" | "slump" | string;
+  phase_weeks_left?: number;
+  career_phase_info?: {
+    phase: string;
+    label: string;
+    emoji: string;
+    color: string;
+    weeks_left?: number;
+  };
 }
 
 export interface ActiveDuo {
@@ -657,6 +676,8 @@ export interface TournamentBracketResponse {
     progress_pct: number;
     can_advance_phase: boolean;
     user_eliminated: boolean;
+    bcx_finals_locked?: boolean;
+    bcx_unlock_date?: string | null;
   };
   user_entry: {
     id: number;
@@ -690,6 +711,8 @@ export interface TournamentBracketResponse {
     opponent_ovr?: number | null;
     opponent_portrait?: string | null;
     opponent_rank_icon?: string | null;
+    bcx_locked?: boolean;
+    bcx_unlock_date?: string | null;
   } | null;
   podium?: Array<{
     id: number;
@@ -939,6 +962,71 @@ export interface ParsedReplayData {
   note?: string | null;
 }
 
+export interface PressConferenceData {
+  id: number;
+  career_id: number;
+  tournament_id?: number | null;
+  tournament_name: string;
+  tier: string;
+  placement?: number | null;
+  trigger_kind: string;
+  rival_id?: number | null;
+  rival_name?: string | null;
+  question: string;
+  options: Array<{
+    style: "humble" | "confident" | "trashtalk";
+    label: string;
+    quote: string;
+    effects_hint?: string;
+  }>;
+  event_date?: string | null;
+}
+
+export interface CrewFighterState {
+  player_id: number;
+  name: string;
+  tagged_name?: string;
+  region?: string;
+  legend: string;
+  overall: number;
+  stocks: number;
+  max_stocks?: number;
+  eliminated: boolean;
+  kos_earned?: number;
+  bouts_won?: number;
+  slot?: number;
+  portrait?: string | null;
+  is_user?: boolean;
+}
+
+export interface CrewState {
+  mode: "survival_crew_battle";
+  bout_number: number;
+  side1: CrewFighterState[];
+  side2: CrewFighterState[];
+  active_idx1: number;
+  active_idx2: number;
+  stocks_total_1: number;
+  stocks_total_2: number;
+  can_reorder: boolean;
+  bouts_log: Array<{
+    bout: number;
+    map_name: string;
+    p1_id: number;
+    p1_name: string;
+    p1_legend?: string;
+    p1_start_stocks: number;
+    p2_id: number;
+    p2_name: string;
+    p2_legend?: string;
+    p2_start_stocks: number;
+    winner_side: number;
+    winner_name: string;
+    winner_stocks_left: number;
+    eliminated_name: string;
+  }>;
+}
+
 export interface DashboardData {
   career: CareerSummary;
   user: Player;
@@ -994,6 +1082,7 @@ export interface DashboardData {
   trophies: Trophy[];
   friends?: FriendItem[];
   next_ranked_reset?: NextRankedResetInfo;
+  pending_press_conference?: PressConferenceData | null;
   watcher: {
     watching: boolean;
     replays_dir: string;
@@ -1006,6 +1095,7 @@ export interface MatchdayBriefing {
   series: SeriesSummary;
   is_tournament: boolean;
   map_strike: MapStrikeState | null;
+  crew_state?: CrewState | null;
   user_side: number;
   user_duo_md10?: {
     team_name: string;
@@ -1020,6 +1110,18 @@ export interface MatchdayBriefing {
   series_box_score?: SeriesBoxScoreEntry[];
   post_match_2v2_individual?: PostMatch2v2IndividualEntry[] | null;
   h2h: { user_wins: number; opp_wins: number };
+  is_lan_stage?: boolean;
+  rivalry?: {
+    opponent_id: number;
+    meetings_total: number;
+    camp_meetings: number;
+    user_wins: number;
+    opp_wins: number;
+    intensity: number;
+    is_official: boolean;
+    rivalry_title?: string | null;
+    last_meeting_date?: string | null;
+  } | null;
   room_setup: {
     mode_label: string;
     rules: string;

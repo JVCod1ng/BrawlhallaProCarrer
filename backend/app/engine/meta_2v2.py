@@ -17,7 +17,8 @@ from app.data.brawlchemist import (
     get_top_brawlchemist_legends_for_2v2,
     load_brawlchemist_cache,
 )
-from app.data.legends import get_legend_info, legend_portrait_url, normalize_legend
+from app.data.legends import LEGENDS, get_legend_info, legend_portrait_url, normalize_legend
+from app.data.top_legends import switch_npc_main_in_top_legends
 from app.engine.elo import recalculate_player_overall
 
 # ==============================================================================
@@ -287,6 +288,380 @@ def apply_brawlchemist_meta_patch(
     }
 
 
+def _rank_legends_for_meta(weapon_tiers: dict[str, str], limit: int = 16) -> list[str]:
+    scored: list[tuple[float, str]] = []
+    for leg in LEGENDS:
+        s1 = TIER_BASE_SCORE.get(weapon_tiers.get(leg.weapon1, "B"), 71)
+        s2 = TIER_BASE_SCORE.get(weapon_tiers.get(leg.weapon2, "B"), 71)
+        scored.append(((s1 + s2) / 2.0, leg.name))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [name for _, name in scored[:limit]]
+
+
+def migrate_pros_to_seasonal_meta(
+    conn: sqlite3.Connection,
+    career_id: int,
+    old_tiers: dict[str, str],
+    new_tiers: dict[str, str],
+    active_region: str,
+    rng: Optional[random.Random] = None,
+) -> dict:
+    """
+    Weapon-Continuity Pro Main Migration Engine (v0.17.0):
+      - Evaluates ALL pros in user's active server (OVR >= 72) + ALL global pros (OVR >= 82),
+        never hijacking the user, retired Originals, Zattana, or players inside the user's own ORG!
+      - If a pro's weapon drops to C/D or a comfort weapon gets a hot S/A pairing, they organically
+        migrate to a meta legend keeping their comfort weapon (e.g., Hammer drops to D & Sword/Orb rise to S ->
+        Bödvar mains move to Ezio/Koji/Asuri/Val; Petra mains move to Ezio; Katars mains move to Asuri!).
+      - Preserves old main's level/XP inside `top_legends_json` and loads the new main's REAL level/XP
+        (or realistic Lv. 10..28 if brand new — NEVER auto-Lv.100!), keeping the mastery ladder fresh!
+    """
+    rng = rng or random.Random()
+    tier_order = {"S": 5, "A": 4, "B": 3, "C": 2, "D": 1}
+
+    user_org_ids = {
+        int(r[0])
+        for r in conn.execute(
+            "SELECT id FROM organizations WHERE career_id = ? AND is_user_owned = 1",
+            (career_id,),
+        ).fetchall()
+    }
+
+    candidates_rows = conn.execute(
+        """
+        SELECT id, name, region, overall, organization_id, main_legend, secondary_legend,
+               weapon1, weapon2, main_legend_level, COALESCE(main_legend_xp, 0) AS main_xp,
+               secondary_legend_level, top_legends_json
+        FROM players
+        WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0
+          AND COALESCE(brawlhalla_id, 0) != 999000777
+          AND (
+              (region = ? AND overall >= 72)
+              OR (region != ? AND overall >= 82)
+          )
+        """,
+        (career_id, active_region, active_region),
+    ).fetchall()
+
+    # Precompute buffed weapons & legend metadata
+    buffed_weapons = {w for w, nt in new_tiers.items() if tier_order.get(nt, 3) > tier_order.get(old_tiers.get(w, "B"), 3)}
+    strong_weapons = {w for w, nt in new_tiers.items() if nt in ("S", "A")}
+
+    player_updates: list[tuple] = []
+    duo_p1_updates: list[tuple] = []
+    duo_p2_updates: list[tuple] = []
+    notable_migrations: list[tuple[int, str, str, str, int]] = []  # (ovr, name, old_leg, new_leg, new_lv)
+
+    for p in candidates_rows:
+        if p["organization_id"] is not None and int(p["organization_id"]) in user_org_ids:
+            continue
+
+        old_leg = normalize_legend(p["main_legend"], fallback="Bödvar")
+        old_info = get_legend_info(old_leg)
+        w1, w2 = old_info.weapon1, old_info.weapon2
+        t1_new, t2_new = new_tiers.get(w1, "B"), new_tiers.get(w2, "B")
+        t1_old, t2_old = old_tiers.get(w1, "B"), old_tiers.get(w2, "B")
+        r1_new, r2_new = tier_order[t1_new], tier_order[t2_new]
+        r1_old, r2_old = tier_order[t1_old], tier_order[t2_old]
+
+        # Decide whether this pro migrates their main for the new seasonal meta
+        if r1_new <= 2 and r2_new <= 2:
+            mig_prob = 0.78
+        elif r1_new <= 2 or r2_new <= 2:
+            mig_prob = 0.62
+        elif (r1_new < r1_old) or (r2_new < r2_old):
+            mig_prob = 0.36
+        elif (w1 in strong_weapons or w2 in strong_weapons) and not (r1_new == 5 and r2_new == 5):
+            mig_prob = 0.22
+        else:
+            mig_prob = 0.10
+
+        cur_lv = max(1, int(p["main_legend_level"] or 15))
+        if cur_lv >= 100:
+            mig_prob *= 0.62  # Iconic Lv.100 specialists switch less often, yet many still adapt to meta!
+
+        if rng.random() > mig_prob:
+            continue
+
+        # Parse pro's existing Top 5 pool for familiarity bonus
+        pool_levels: dict[str, int] = {}
+        raw_tj = p["top_legends_json"]
+        if raw_tj:
+            try:
+                for it in json.loads(raw_tj):
+                    if isinstance(it, dict) and it.get("legend"):
+                        pool_levels[normalize_legend(str(it["legend"]))] = int(it.get("level") or 1)
+            except Exception:
+                pass
+
+        # Identify comfort weapons that are still playable (B/A/S) so pros preserve weapon continuity!
+        good_comfort = {w for w, rk in ((w1, r1_new), (w2, r2_new)) if rk >= 3}
+        all_comfort = {w1, w2}
+
+        scored_cands: list[tuple[float, object]] = []
+        for cand in LEGENDS:
+            if cand.name == old_leg:
+                continue
+            cw1, cw2 = cand.weapon1, cand.weapon2
+            c_meta = (TIER_BASE_SCORE.get(new_tiers.get(cw1, "B"), 71) + TIER_BASE_SCORE.get(new_tiers.get(cw2, "B"), 71)) * 0.55
+
+            # Weapon Continuity Bonus: keeping a strong comfort weapon + pairing with a meta S/A or newly buffed weapon!
+            continuity = 0.0
+            if cw1 in good_comfort or cw2 in good_comfort:
+                other_w = cw2 if cw1 in good_comfort else cw1
+                if other_w in strong_weapons or other_w in buffed_weapons:
+                    continuity = 38.0
+                else:
+                    continuity = 24.0
+            elif cw1 in all_comfort or cw2 in all_comfort:
+                other_w = cw2 if cw1 in all_comfort else cw1
+                if other_w in strong_weapons:
+                    continuity = 26.0
+                else:
+                    continuity = 14.0
+
+            # Avoid migrating into a double-weak (C/D) legend!
+            if tier_order.get(new_tiers.get(cw1, "B"), 3) <= 2 and tier_order.get(new_tiers.get(cw2, "B"), 3) <= 2:
+                continuity -= 28.0
+
+            fam_bonus = min(15.0, pool_levels.get(cand.name, 0) * 0.24)
+            jitter = rng.uniform(-5.5, 5.5)
+            scored_cands.append((c_meta + continuity + fam_bonus + jitter, cand))
+
+        scored_cands.sort(key=lambda x: x[0], reverse=True)
+        chosen_leg = rng.choice([c for _, c in scored_cands[:3]])
+
+        # Only finalize switch if new legend is strictly stronger or offers a genuine fresh meta pairing
+        new_t1, new_t2 = new_tiers.get(chosen_leg.weapon1, "B"), new_tiers.get(chosen_leg.weapon2, "B")
+        if (tier_order[new_t1] + tier_order[new_t2]) < (r1_new + r2_new) and rng.random() < 0.70:
+            continue
+
+        old_xp = int(p["main_xp"] or 0)
+        new_top_json, new_lv, new_xp = switch_npc_main_in_top_legends(
+            raw_tj,
+            old_main=old_leg,
+            old_level=cur_lv,
+            old_xp=old_xp,
+            new_main=chosen_leg.name,
+            overall=int(p["overall"] or 75),
+            seed_val=int(p["id"]) + rng.randint(1, 99),
+        )
+
+        player_updates.append(
+            (
+                chosen_leg.name,
+                old_leg,
+                chosen_leg.weapon1,
+                chosen_leg.weapon2,
+                new_lv,
+                new_xp,
+                cur_lv,
+                new_top_json,
+                p["id"],
+            )
+        )
+        duo_p1_updates.append((chosen_leg.name, career_id, p["id"]))
+        duo_p2_updates.append((chosen_leg.name, career_id, p["id"]))
+
+        if int(p["overall"] or 0) >= 85 or p["region"] == active_region:
+            notable_migrations.append((int(p["overall"] or 0), str(p["name"]), old_leg, chosen_leg.name, new_lv))
+
+    if player_updates:
+        conn.executemany(
+            """
+            UPDATE players
+            SET main_legend = ?, secondary_legend = ?, weapon1 = ?, weapon2 = ?,
+                main_legend_level = ?, main_legend_xp = ?, secondary_legend_level = ?,
+                top_legends_json = ?
+            WHERE id = ?
+            """,
+            player_updates,
+        )
+    if duo_p1_updates:
+        conn.executemany(
+            "UPDATE duos SET p1_legend_2v2 = ? WHERE career_id = ? AND player1_id = ? AND is_active = 1",
+            duo_p1_updates,
+        )
+    if duo_p2_updates:
+        conn.executemany(
+            "UPDATE duos SET p2_legend_2v2 = ? WHERE career_id = ? AND player2_id = ? AND is_active = 1",
+            duo_p2_updates,
+        )
+
+    notable_migrations.sort(key=lambda x: x[0], reverse=True)
+    return {
+        "migrated_count": len(player_updates),
+        "notable": [
+            {"name": nm, "old_legend": ol, "new_legend": nl, "new_level": nlv, "overall": ov}
+            for ov, nm, ol, nl, nlv in notable_migrations[:8]
+        ],
+    }
+
+
+def apply_seasonal_meta_shift(
+    conn: sqlite3.Connection,
+    career_id: int,
+    split_key: str,
+    split_label: str,
+    season: int,
+    week: int,
+    event_date: str,
+    active_region: str = "BRZ",
+    rng: Optional[random.Random] = None,
+) -> dict:
+    """
+    Independent In-Game Seasonal Meta Shift (runs on EVERY 6-month Ranked Split Reset!):
+      - Season 1 opens on Brawlchemist baseline; every subsequent Split rotates 3-4 weapons UP (buffs to S/A)
+        and 3-4 weapons DOWN (nerfs to C/D) on the career's own timeline — NEVER stuck on static real-world dates!
+      - Triggers `migrate_pros_to_seasonal_meta` so pros organically switch mains using Weapon Continuity!
+      - Publishes full Balance Patch notes & notable Pro migrations to News Feed and Inbox!
+    """
+    rng = rng or random.Random()
+    old_tiers, _, _ = get_career_weapon_tiers(conn, career_id)
+    tier_seq = ["D", "C", "B", "A", "S"]
+    idx_map = {t: i for i, t in enumerate(tier_seq)}
+
+    new_tiers = dict(old_tiers)
+    all_weapons = list(WEAPON_2V2_TIER.keys())
+
+    # Pick 3-4 weapons from B/C/D to BUFF sharply (1-2 tiers UP toward S/A!)
+    buff_pool = [w for w in all_weapons if idx_map[old_tiers.get(w, "B")] <= 2]
+    rng.shuffle(buff_pool)
+    buff_targets = buff_pool[: rng.randint(3, 4)]
+    for w in buff_targets:
+        cur_i = idx_map[new_tiers.get(w, "B")]
+        step = 2 if (cur_i <= 2 and rng.random() < 0.72) else 1
+        new_tiers[w] = tier_seq[min(4, cur_i + step)]
+
+    # Pick 3-4 weapons from S/A to NERF sharply (1-2 tiers DOWN toward C/D!)
+    nerf_pool = [w for w in all_weapons if w not in buff_targets and idx_map[old_tiers.get(w, "B")] >= 3]
+    rng.shuffle(nerf_pool)
+    nerf_targets = nerf_pool[: rng.randint(3, 4)]
+    for w in nerf_targets:
+        cur_i = idx_map[new_tiers.get(w, "B")]
+        step = 2 if (cur_i >= 2 and rng.random() < 0.68) else 1
+        new_tiers[w] = tier_seq[max(0, cur_i - step)]
+
+    # Guarantee healthy S-tier (3..5) and D-tier (2..3) counts so every split has a distinct identity!
+    s_weapons = [w for w, t in new_tiers.items() if t == "S"]
+    if len(s_weapons) < 3:
+        a_cands = [w for w, t in new_tiers.items() if t == "A" and w not in nerf_targets]
+        rng.shuffle(a_cands)
+        for w in a_cands[: 3 - len(s_weapons)]:
+            new_tiers[w] = "S"
+    elif len(s_weapons) > 5:
+        drop_cands = [w for w in s_weapons if w not in buff_targets]
+        rng.shuffle(drop_cands)
+        for w in drop_cands[: len(s_weapons) - 5]:
+            new_tiers[w] = "A"
+
+    d_weapons = [w for w, t in new_tiers.items() if t == "D"]
+    if len(d_weapons) < 2:
+        c_cands = [w for w, t in new_tiers.items() if t == "C" and w not in buff_targets]
+        rng.shuffle(c_cands)
+        for w in c_cands[: 2 - len(d_weapons)]:
+            new_tiers[w] = "D"
+
+    buffs_str: list[str] = []
+    nerfs_str: list[str] = []
+    for w in all_weapons:
+        ot, nt = old_tiers.get(w, "B"), new_tiers.get(w, "B")
+        if idx_map[nt] > idx_map[ot]:
+            buffs_str.append(f"{w} ({ot}→{nt})")
+        elif idx_map[nt] < idx_map[ot]:
+            nerfs_str.append(f"{w} ({ot}→{nt})")
+
+    patch_label = f"Balance Patch • {split_label} (S{season})"
+    conn.execute(
+        """
+        UPDATE careers
+        SET meta_overrides_json = ?, meta_patch_label = ?,
+            last_meta_patch_date = ?, last_meta_split_key = ?
+        WHERE id = ?
+        """,
+        (json.dumps(new_tiers, ensure_ascii=False), patch_label, event_date, split_key, career_id),
+    )
+
+    mig_res = migrate_pros_to_seasonal_meta(
+        conn, career_id, old_tiers=old_tiers, new_tiers=new_tiers, active_region=active_region, rng=rng
+    )
+    top_legends = _rank_legends_for_meta(new_tiers, limit=8)
+
+    now = datetime.now().isoformat(timespec="seconds")
+    buff_txt = ", ".join(buffs_str[:5]) if buffs_str else "Ajustes finos"
+    nerf_txt = ", ".join(nerfs_str[:5]) if nerfs_str else "Ajustes finos"
+    notable_txt = ", ".join(
+        f"{m['name']} ({m['old_legend']} → {m['new_legend']} Nv.{m['new_level']})"
+        for m in mig_res["notable"][:4]
+    )
+    # Record permanent Era do Meta in Hall of Fame Timeline!
+    from app.engine.longevity import record_hall_of_fame_milestone
+    s_list = [w for w, t in new_tiers.items() if t == "S"]
+    era_name = f"Era {' & '.join(s_list[:2])} '{str(event_date)[:4][-2:]}" if len(s_list) >= 2 else f"Era Meta {split_label}"
+    yr_era = int(str(event_date)[:4]) if (event_date and str(event_date)[:4].isdigit()) else (2025 + int(season or 1))
+    record_hall_of_fame_milestone(
+        conn,
+        career_id,
+        year=yr_era,
+        event_date=event_date,
+        category="meta_era",
+        title=f"{era_name} — Balance Patch ({split_label})",
+        subtitle=f"Tier S: {', '.join(s_list[:4])}. Buffs: {buff_txt}. {mig_res['migrated_count']} pros migraram de main.",
+        meta_era=era_name,
+        dedup_key=f"era_{split_key}",
+        now=now,
+    )
+    summary_body = (
+        f"Buffs ↑: {buff_txt}. Nerfs ↓: {nerf_txt}. "
+        f"Lendas dominando o novo meta: {', '.join(top_legends[:5])}. "
+        f"{mig_res['migrated_count']} jogadores mudaram seus mains para se adaptar ao patch"
+        + (f" — destaques: {notable_txt}!" if notable_txt else "!")
+    )
+
+    conn.execute(
+        """
+        INSERT INTO news_feed (career_id, season, week, event_date, headline, summary, tag, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 'META', ?)
+        """,
+        (
+            career_id, season, week, event_date,
+            f"NOVO META SAZONAL ({split_label}): ↑ {', '.join(buffs_str[:2]) or 'Meta Rotacionado'}",
+            summary_body,
+            now,
+        ),
+    )
+    conn.execute(
+        """
+        INSERT INTO inbox_messages (career_id, season, week, event_date, category, title, body, payload_json, status, created_at)
+        VALUES (?, ?, ?, ?, 'news', ?, ?, '{}', 'unread', ?)
+        """,
+        (
+            career_id, season, week, event_date,
+            f"Balance Patch Sazonal — {split_label}",
+            (
+                f"Uma nova atualização de balanceamento mudou completamente o meta competitivo para o novo Split!\n\n"
+                f"• Armas em Alta (Buffs ↑): {buff_txt}\n"
+                f"• Armas Enfraquecidas (Nerfs ↓): {nerf_txt}\n"
+                f"• Lendas no Topo do Meta: {', '.join(top_legends[:6])}\n"
+                f"• Adaptação do Cenário: {mig_res['migrated_count']} pros migraram de main"
+                + (f" ({notable_txt})." if notable_txt else ".")
+            ),
+            now,
+        ),
+    )
+
+    return {
+        "split_key": split_key,
+        "patch_label": patch_label,
+        "buffs": buffs_str,
+        "nerfs": nerfs_str,
+        "weapon_tiers": new_tiers,
+        "top_meta_legends": top_legends,
+        "migrated_count": mig_res["migrated_count"],
+        "notable_migrations": mig_res["notable"],
+    }
+
+
 def _pair_bonus(w1: str, w2: str, weapon_tiers: Optional[dict[str, str]] = None) -> tuple[int, str]:
     wt = weapon_tiers or WEAPON_2V2_TIER
     key = tuple(sorted((w1, w2)))
@@ -450,9 +825,9 @@ def bump_comp_synergy_after_match(
 
 
 def comp_synergy_sim_modifier(meta_score: int, comp_synergy: int) -> float:
-    """Translates 2v2 weapon meta + learned comp mastery into a realistic 2v2 simulation modifier (-2.5 to +3.2)."""
-    meta_mod = (meta_score - 70) * 0.055       # ~ -2.2 (D) to +1.5 (S+)
-    mastery_mod = (comp_synergy - 45) * 0.032  # ~ -0.9 to +1.75
+    """Translates 2v2/3v3 weapon meta + learned comp mastery into a balanced simulation modifier (-1.5 to +1.8)."""
+    meta_mod = (meta_score - 70) * 0.032       # ~ -1.3 (D) to +0.9 (S+)
+    mastery_mod = (comp_synergy - 50) * 0.018  # ~ -0.6 to +0.9
     return round(meta_mod + mastery_mod, 2)
 
 
@@ -602,7 +977,7 @@ def train_duo_comp_session(conn: sqlite3.Connection, career_id: int) -> dict:
     )
 
     # Daily Teamplay stat XP + Legend XP on your 2v2 pick
-    stat_gains = award_player_stat_xp(conn, uid, {"teamplay": 24.0, "neutral": 12.0})
+    stat_gains = award_player_stat_xp(conn, uid, {"teamplay": 12.0, "neutral": 6.0})
     leg_xp = award_legend_xp(conn, career_id, uid, u_leg, xp_gain=45, count_game=False, won=False)
 
     return {
@@ -729,7 +1104,15 @@ def award_legend_xp(
 
     old_xp = int(row["xp"]) if row else base_main_xp
     old_lvl, _, _ = legend_level_from_xp(old_xp)
-    new_xp = old_xp + max(0, int(xp_gain))
+    eff_gain = max(0, int(xp_gain))
+    if is_user and count_game and eff_gain > 0:
+        has_fiber = conn.execute(
+            "SELECT 1 FROM upgrades WHERE career_id = ? AND code = 'fiber_routing_rig' AND purchased = 1",
+            (career_id,),
+        ).fetchone()
+        if has_fiber:
+            eff_gain = max(eff_gain + 1, round(eff_gain * 1.12))
+    new_xp = old_xp + eff_gain
     new_lvl, into, span = legend_level_from_xp(new_xp)
 
     if row:
@@ -902,35 +1285,41 @@ def award_player_stat_xp(
         return {"points_gained": {}, "xp_added": {}, "new_overall": 70}
 
     ovr = int(p["overall"])
-    # Harder curve as player approaches elite OVR (prepares cleanly for Daily calendar!)
-    if ovr >= 92:
-        diminishing = 0.42
+    pot = int(p["potential"] or 95)
+    # Steep longevity progression curve (v0.17.0): reaching peak Potential takes ~1.5-2.5 full seasons!
+    if ovr >= 95:
+        diminishing = 0.08
+    elif ovr >= 91:
+        diminishing = 0.14
     elif ovr >= 86:
-        diminishing = 0.58
-    elif ovr >= 78:
-        diminishing = 0.76
+        diminishing = 0.22
+    elif ovr >= 80:
+        diminishing = 0.36
+    elif ovr >= 74:
+        diminishing = 0.54
     else:
-        diminishing = 1.0
+        diminishing = 0.78
 
     points_gained: dict[str, int] = {}
     xp_added: dict[str, float] = {}
+    stat_cap = min(99, max(ovr, pot) + 2)
 
     for stat, raw_xp in xp_map.items():
         if stat not in VALID_STATS or raw_xp <= 0:
             continue
         curr_val = int(p[stat])
-        if curr_val >= 99:
+        if curr_val >= stat_cap:
             continue
         eff_xp = round(raw_xp * diminishing, 1)
         total_xp = float(p[f"xp_{stat}"] or 0.0) + eff_xp
         pts = int(total_xp // 100.0)
         rem_xp = round(total_xp - pts * 100.0, 1)
-        new_val = min(99, curr_val + pts)
+        new_val = min(stat_cap, curr_val + pts)
         actual_pts = new_val - curr_val
 
         conn.execute(
             f"UPDATE players SET {stat} = ?, xp_{stat} = ? WHERE id = ?",
-            (new_val, rem_xp if new_val < 99 else 0.0, player_id),
+            (new_val, rem_xp if new_val < stat_cap else 0.0, player_id),
         )
         xp_added[stat] = eff_xp
         if actual_pts > 0:
