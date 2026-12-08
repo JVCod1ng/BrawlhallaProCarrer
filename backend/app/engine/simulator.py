@@ -141,9 +141,12 @@ def _trio_power_3v3(
     return (sum(single(p) for p in players) / max(1, len(players))) + chem_mod + org_bonus + comp_mod + (leg_bonus_avg * 0.60)
 
 
-def _win_probability(power_1: float, power_2: float) -> float:
+def _win_probability(power_1: float, power_2: float, involves_user: bool = False) -> float:
     diff = power_1 - power_2
-    return 1.0 / (1.0 + math.exp(-diff / 7.2))
+    # Brawlhalla is skill-punitive: NPC vs NPC brackets use a sharper logistic curve (3.6) so
+    # higher-OVR pros reliably beat weaker opponents with far fewer unrealistic upsets ("zebras").
+    scale = 5.2 if involves_user else 3.6
+    return 1.0 / (1.0 + math.exp(-diff / scale))
 
 
 def _pick_legend(p: sqlite3.Row, trailing: bool, rng: random.Random) -> str:
@@ -284,7 +287,7 @@ def simulate_single_game(
         pow2 = _player_power_1v1(p2a, is_clutch, user_energy, leg_bonus=b2, is_lan_stage=is_lan_stage) if p2a else 70.0
         maps = TOURNAMENT_MAPS_1V1
 
-    prob1 = _win_probability(pow1, pow2)
+    prob1 = _win_probability(pow1, pow2, involves_user=bool(series_row["involves_user"]))
     winner_side = 1 if rng.random() < prob1 else 2
 
     edge = abs(pow1 - pow2)

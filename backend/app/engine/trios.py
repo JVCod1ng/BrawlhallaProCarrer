@@ -114,7 +114,7 @@ def seed_npc_trios_for_career(
     used_pids: set[int] = {uid}
     trio_tuples: list[tuple] = []
 
-    # 1. ORG-grouped NPC 3v3 Squads first (so real orgs like Kingdom, M30W, SiB, IRIS, The Originals field iconic 3v3 teams!)
+    # 1. ORG-grouped NPC 3v3 Squads first — STRICTLY SAME-REGION teammates ONLY (never mixing BRZ + EU + US-E!)
     org_rows = conn.execute(
         "SELECT id, name, tag FROM organizations WHERE career_id = ? AND is_user_owned = 0",
         (career_id,),
@@ -125,28 +125,32 @@ def seed_npc_trios_for_career(
             SELECT id, name, region, overall, elo_1v1, elo_2v2, pr_score_1v1
             FROM players
             WHERE career_id = ? AND organization_id = ? AND is_user = 0
-            ORDER BY overall DESC, elo_1v1 DESC LIMIT 12
+            ORDER BY overall DESC, elo_1v1 DESC LIMIT 36
             """,
             (career_id, org["id"]),
         ).fetchall()
-        avail = [m for m in members if m["id"] not in used_pids]
-        for i in range(0, len(avail) - 2, 3):
-            a, b, c = avail[i], avail[i + 1], avail[i + 2]
-            used_pids.update([a["id"], b["id"], c["id"]])
-            avg_ovr = (int(a["overall"]) + int(b["overall"]) + int(c["overall"])) / 3.0
-            avg_elo = max(1180, min(2345, round(1025.0 + avg_ovr * 13.4 + rng.uniform(-25.0, 25.0))))
-            avg_pr = round((float(a["pr_score_1v1"] or 0) + float(b["pr_score_1v1"] or 0) + float(c["pr_score_1v1"] or 0)) / 3.0, 1)
-            w = rng.randint(14, 65)
-            l = rng.randint(6, 40)
-            trio_tuples.append(
-                (
-                    career_id, a["id"], b["id"], c["id"],
-                    f"{org['tag']} Trio ({a['name']}, {b['name']}, {c['name']})",
-                    a["region"], rng.randint(76, 95),
-                    avg_elo, min(2385, avg_elo + rng.randint(0, 28)),
-                    10, 1, w, l, avg_pr, 1, 1, career["week"],
+        by_reg: dict[str, list[sqlite3.Row]] = {}
+        for m in members:
+            if m["id"] not in used_pids:
+                by_reg.setdefault(str(m["region"]), []).append(m)
+        for reg_code, pool in by_reg.items():
+            for i in range(0, len(pool) - 2, 3):
+                a, b, c = pool[i], pool[i + 1], pool[i + 2]
+                used_pids.update([a["id"], b["id"], c["id"]])
+                avg_ovr = (int(a["overall"]) + int(b["overall"]) + int(c["overall"])) / 3.0
+                avg_elo = max(1180, min(2345, round(1025.0 + avg_ovr * 13.4 + rng.uniform(-25.0, 25.0))))
+                avg_pr = round((float(a["pr_score_1v1"] or 0) + float(b["pr_score_1v1"] or 0) + float(c["pr_score_1v1"] or 0)) / 3.0, 1)
+                w = rng.randint(14, 65)
+                l = rng.randint(6, 40)
+                trio_tuples.append(
+                    (
+                        career_id, a["id"], b["id"], c["id"],
+                        f"{org['tag']} Trio ({a['name']}, {b['name']}, {c['name']})",
+                        reg_code, rng.randint(76, 95),
+                        avg_elo, min(2385, avg_elo + rng.randint(0, 28)),
+                        10, 1, w, l, avg_pr, 1, 1, career["week"],
+                    )
                 )
-            )
 
     # 2. Regional ladder 3v3 depth (~42 NPC trios per region across Valhallan -> Gold)
     for reg in regions:

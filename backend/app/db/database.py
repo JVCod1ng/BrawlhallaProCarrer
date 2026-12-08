@@ -913,6 +913,114 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
                         (only["id"],),
                     )
 
+        # 18a) Deactivate any cross-region NPC-only Duos & Trios (e.g., Global ORG teammates from different servers!)
+        #      NEVER touches the user's own duos/trios!
+        conn.execute(
+            """
+            UPDATE duos
+            SET is_active = 0
+            WHERE is_active = 1
+              AND id IN (
+                  SELECT d.id
+                  FROM duos d
+                  JOIN players p1 ON p1.id = d.player1_id
+                  JOIN players p2 ON p2.id = d.player2_id
+                  WHERE p1.is_user = 0 AND p2.is_user = 0
+                    AND (CASE WHEN p1.bootcamp_region IS NOT NULL AND COALESCE(p1.bootcamp_weeks_remaining, 0) > 0 THEN p1.bootcamp_region ELSE p1.region END)
+                     != (CASE WHEN p2.bootcamp_region IS NOT NULL AND COALESCE(p2.bootcamp_weeks_remaining, 0) > 0 THEN p2.bootcamp_region ELSE p2.region END)
+              )
+            """
+        )
+        conn.execute(
+            """
+            UPDATE trios
+            SET is_active = 0
+            WHERE is_active = 1
+              AND id IN (
+                  SELECT t.id
+                  FROM trios t
+                  JOIN players p1 ON p1.id = t.player1_id
+                  JOIN players p2 ON p2.id = t.player2_id
+                  JOIN players p3 ON p3.id = t.player3_id
+                  WHERE p1.is_user = 0 AND p2.is_user = 0 AND p3.is_user = 0
+                    AND (
+                        (CASE WHEN p1.bootcamp_region IS NOT NULL AND COALESCE(p1.bootcamp_weeks_remaining, 0) > 0 THEN p1.bootcamp_region ELSE p1.region END)
+                     != (CASE WHEN p2.bootcamp_region IS NOT NULL AND COALESCE(p2.bootcamp_weeks_remaining, 0) > 0 THEN p2.bootcamp_region ELSE p2.region END)
+                     OR (CASE WHEN p1.bootcamp_region IS NOT NULL AND COALESCE(p1.bootcamp_weeks_remaining, 0) > 0 THEN p1.bootcamp_region ELSE p1.region END)
+                     != (CASE WHEN p3.bootcamp_region IS NOT NULL AND COALESCE(p3.bootcamp_weeks_remaining, 0) > 0 THEN p3.bootcamp_region ELSE p3.region END)
+                    )
+              )
+            """
+        )
+
+        # 18b) Sanitize NPC ELOs inflated by v0.17.0 linear target formula (e.g. OVR 72-79 sitting at 2400-2650!).
+        #      NEVER touches is_user = 1!
+        from app.engine.world_sim import ovr_elo_ceiling, ovr_to_target_elo, recalculate_world_pr
+        healed_cids: set[int] = set()
+        inflated_npcs = conn.execute(
+            """
+            SELECT id, career_id, overall, elo_1v1, peak_elo_1v1,
+                   COALESCE(elo_2v2_individual, elo_1v1) AS e2,
+                   COALESCE(peak_elo_2v2_individual, peak_elo_1v1) AS p2
+            FROM players
+            WHERE is_user = 0 AND elo_1v1 > 1800
+            """
+        ).fetchall()
+        p_fix_batch: list[tuple] = []
+        for r in inflated_npcs:
+            ovr_v = int(r["overall"] or 70)
+            cap_v = ovr_elo_ceiling(ovr_v)
+            cur_e = int(r["elo_1v1"] or 1500)
+            cur_p = int(r["peak_elo_1v1"] or cur_e)
+            cur_e2 = int(r["e2"] or cur_e)
+            cur_p2 = int(r["p2"] or cur_e2)
+            if cur_e > cap_v or cur_e2 > cap_v or cur_p > cap_v + 70:
+                base_t = ovr_to_target_elo(ovr_v, form=75.0)
+                jitter = ((int(r["id"]) * 37) % 91) - 45
+                fixed_e = min(cap_v, max(1000, round(base_t + jitter))) if cur_e > cap_v else cur_e
+                fixed_p = min(cap_v + 45, max(fixed_e, cur_p)) if cur_p > cap_v + 70 else max(cur_p, fixed_e)
+                fixed_e2 = min(cap_v - 10, max(1000, round(base_t - 20 + jitter))) if cur_e2 > cap_v else cur_e2
+                fixed_p2 = min(cap_v + 35, max(fixed_e2, cur_p2)) if cur_p2 > cap_v + 70 else max(cur_p2, fixed_e2)
+                p_fix_batch.append((fixed_e, fixed_p, fixed_e2, fixed_p2, r["id"]))
+                healed_cids.add(int(r["career_id"]))
+        if p_fix_batch:
+            conn.executemany(
+                """
+                UPDATE players
+                SET elo_1v1 = ?, peak_elo_1v1 = ?, elo_2v2_individual = ?, peak_elo_2v2_individual = ?
+                WHERE id = ?
+                """,
+                p_fix_batch,
+            )
+
+        inflated_duos = conn.execute(
+            """
+            SELECT d.id, d.career_id, d.elo_2v2, d.peak_elo_2v2, p1.overall AS o1, p2.overall AS o2
+            FROM duos d
+            JOIN players p1 ON p1.id = d.player1_id
+            JOIN players p2 ON p2.id = d.player2_id
+            WHERE p1.is_user = 0 AND p2.is_user = 0 AND d.elo_2v2 > 1800
+            """
+        ).fetchall()
+        d_fix_batch: list[tuple] = []
+        for d in inflated_duos:
+            avg_o = (int(d["o1"] or 70) + int(d["o2"] or 70)) / 2.0
+            d_cap = ovr_elo_ceiling(avg_o) + 5
+            cur_e = int(d["elo_2v2"] or 1500)
+            cur_p = int(d["peak_elo_2v2"] or cur_e)
+            if cur_e > d_cap or cur_p > d_cap + 70:
+                base_d = ovr_to_target_elo(avg_o, form=75.0) - 15.0
+                jitter = ((int(d["id"]) * 29) % 81) - 40
+                fe = min(d_cap, max(1000, round(base_d + jitter))) if cur_e > d_cap else cur_e
+                fp = min(d_cap + 45, max(fe, cur_p)) if cur_p > d_cap + 70 else max(cur_p, fe)
+                d_fix_batch.append((fe, fp, d["id"]))
+                healed_cids.add(int(d["career_id"]))
+        if d_fix_batch:
+            conn.executemany("UPDATE duos SET elo_2v2 = ?, peak_elo_2v2 = ? WHERE id = ?", d_fix_batch)
+
+        for hcid in healed_cids:
+            recalculate_world_pr(conn, hcid)
+
 
 def init_db(db_path: Optional[Path] = None) -> None:
     target = Path(db_path) if db_path is not None else DB_PATH

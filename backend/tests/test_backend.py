@@ -467,6 +467,17 @@ def test_v5_org_bootcamps_regional_isolation_originals_lock_sweep_2x_and_secret_
     adv = client.post(f"/api/careers/{cid}/advance-week")
     assert adv.status_code == 200
     assert len(adv.json()["tournament_invites_sent"]) == 2
+    # Attempting to accept the US-E 2v2 Camp while duo partner is in EU MUST be blocked (400)!
+    inb_chk = client.get(f"/api/careers/{cid}/inbox").json()
+    inv_2v2 = next(m for m in inb_chk if m["category"] == "tournament_invite" and m["payload"].get("mode") == "2v2" and m["status"] in ("unread", "read"))
+    blk_2v2 = client.post(f"/api/careers/{cid}/inbox/{inv_2v2['id']}", json={"action": "accept"})
+    assert blk_2v2.status_code == 400 and "EU" in blk_2v2.json()["detail"] and "US-E" in blk_2v2.json()["detail"]
+    # Bring ORG duo partner to US-E Bootcamp too -> NOW accepting both US-E 1v1 and 2v2 Camps succeeds cleanly!
+    org_sync = client.post(
+        f"/api/careers/{cid}/org/bootcamp",
+        json={"target_region": "US-E", "weeks": 4, "player_id": brz_fa["id"]},
+    )
+    assert org_sync.status_code == 200
     launched = _accept_week_camp_invites(client, cid)
     assert len(launched) == 2
 
@@ -3632,7 +3643,7 @@ def test_v17_phase3_worldcup_crew_press_bcx_org_and_creator(isolated_db):
 
         # Follower Events: Ranked Fan Friend Request + 85+ Pro ORG Application!
         fan_opp = conn.execute(
-            "SELECT id FROM players WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND id != ? LIMIT 1",
+            "SELECT id FROM players WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND region = 'BRZ' AND id != ? LIMIT 1",
             (cid, riv["id"]),
         ).fetchone()["id"]
         got_fan = False
@@ -3733,6 +3744,77 @@ def test_v17_phase3_worldcup_crew_press_bcx_org_and_creator(isolated_db):
     for md in metadevs:
         fname = md["portrait_url"].split("/")[-1]
         assert (skins_dir / fname).exists(), f"Missing Metadev SVG: {fname}"
+
+    # --- 8. v0.17.1 BUG FIXES: ZERO CROSS-REGION NPC DUOS/TRIOS, STRICT CAMP/FRIEND SERVER LOCK & ANTI-ELO-INFLATION ---
+    from app.engine.simulator import _win_probability
+    from app.engine.world_sim import _simulate_npc_ranked_ladder, ovr_elo_ceiling
+    with db_mod.get_conn() as conn:
+        # 8a. ZERO cross-region active NPC duos or trios (even for Global ORGs like KD!)
+        bad_duos = conn.execute(
+            """
+            SELECT COUNT(*) FROM duos d
+            JOIN players p1 ON p1.id = d.player1_id
+            JOIN players p2 ON p2.id = d.player2_id
+            WHERE d.career_id = ? AND d.is_active = 1 AND p1.is_user = 0 AND p2.is_user = 0
+              AND p1.region != p2.region
+            """,
+            (cid,),
+        ).fetchone()[0]
+        bad_trios = conn.execute(
+            """
+            SELECT COUNT(*) FROM trios t
+            JOIN players p1 ON p1.id = t.player1_id
+            JOIN players p2 ON p2.id = t.player2_id
+            JOIN players p3 ON p3.id = t.player3_id
+            WHERE t.career_id = ? AND t.is_active = 1
+              AND p1.is_user = 0 AND p2.is_user = 0 AND p3.is_user = 0
+              AND (p1.region != p2.region OR p1.region != p3.region)
+            """,
+            (cid,),
+        ).fetchone()[0]
+        assert bad_duos == 0 and bad_trios == 0
+
+        # 8b. Cross-region fan friend request MUST be ignored!
+        jpn_opp = conn.execute(
+            "SELECT id FROM players WHERE career_id = ? AND is_user = 0 AND region = 'JPN' LIMIT 1",
+            (cid,),
+        ).fetchone()["id"]
+        conn.execute("UPDATE inbox_messages SET status = 'accepted' WHERE career_id = ? AND category = 'fan_friend_request'", (cid,))
+        got_foreign_fan = any(
+            maybe_trigger_ranked_fan_friend_request(conn, cid, [jpn_opp], "2026-12-01", 1, 49, rng=random.Random(s))
+            for s in range(30)
+        )
+        assert got_foreign_fan is False
+
+        # 8c. Regional 2v2 Camp in JPN MUST BLOCK when user's Camp Duo is in BRZ!
+        conn.execute("UPDATE careers SET bootcamp_region = 'JPN', bootcamp_weeks_remaining = 3 WHERE id = ?", (cid,))
+        from app.engine.season import assert_user_team_on_server
+        c_jpn = conn.execute("SELECT * FROM careers WHERE id = ?", (cid,)).fetchone()
+        blocked_camp = False
+        try:
+            assert_user_team_on_server(conn, c_jpn, "2v2", "JPN")
+        except ValueError as exc:
+            blocked_camp = "JPN" in str(exc) and "BRZ" in str(exc)
+        assert blocked_camp is True, "Regional 2v2 Camp in JPN should block BRZ duo!"
+        conn.execute("UPDATE careers SET bootcamp_region = NULL, bootcamp_weeks_remaining = 0 WHERE id = ?", (cid,))
+
+        # 8d. Anti-ELO-Inflation & Fewer NPC Zebras: simulate 12 weeks of BRZ ladder -> realistic >=2400 count & OVR 75-79 capped!
+        sim_rng = random.Random(77)
+        for _ in range(12):
+            _simulate_npc_ranked_ladder(conn, cid, sim_rng, user_active_region="BRZ")
+        brz_2400 = conn.execute(
+            "SELECT COUNT(*) FROM players WHERE career_id = ? AND is_user = 0 AND region = 'BRZ' AND elo_1v1 >= 2400",
+            (cid,),
+        ).fetchone()[0]
+        assert brz_2400 < 280, f"BRZ >=2400 inflated: {brz_2400} players!"
+        max_79 = conn.execute(
+            "SELECT MAX(elo_1v1) FROM players WHERE career_id = ? AND is_user = 0 AND region = 'BRZ' AND overall <= 79",
+            (cid,),
+        ).fetchone()[0]
+        assert max_79 <= ovr_elo_ceiling(79)
+        # NPC vs NPC skill gap (12 OVR diff) must be strongly punitive (>= 95% win prob per game!)
+        assert _win_probability(95.0, 83.0, involves_user=False) >= 0.95
+
 
 
 

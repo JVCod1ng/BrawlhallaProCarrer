@@ -402,6 +402,9 @@ def create_new_career(
             b = bh_to_pid.get(int(t["p2_id"]))
             if not a or not b or a[0] == b[0]:
                 continue
+            # Strictly same-region NPC duos ONLY (never pair cross-server players!)
+            if a[2] != b[2]:
+                continue
             pair = (min(a[0], b[0]), max(a[0], b[0]))
             if pair in seen_pairs:
                 continue
@@ -410,8 +413,7 @@ def create_new_career(
             used_single_pair.add(b[0])
             rating = int(t["rating"])
             peak = max(rating, int(t.get("peak_rating") or rating))
-            # Anchor duo region to players' true home region if both share it, otherwise API leaderboard region
-            duo_reg = a[2] if a[2] == b[2] else t["region"]
+            duo_reg = a[2]
             duo_tuples.append(
                 (
                     career_id, a[0], b[0], f"{a[1]} & {b[1]}", duo_reg,

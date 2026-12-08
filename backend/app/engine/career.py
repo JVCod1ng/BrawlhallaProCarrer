@@ -455,6 +455,15 @@ def respond_inbox_message(conn: sqlite3.Connection, career_id: int, message_id: 
                 raise ValueError(
                     "Você precisa formar uma dupla no Duo 2v2 antes de aceitar o convite do Camp 2v2 — ou clique em Recusar."
                 )
+        elif mode == "3v3":
+            has_trio = conn.execute(
+                "SELECT 1 FROM trios WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?) LIMIT 1",
+                (career_id, user_id, user_id, user_id),
+            ).fetchone()
+            if not has_trio:
+                raise ValueError(
+                    "Você precisa formar um trio no Trio 3v3 antes de aceitar o convite do Camp 3v3 — ou clique em Recusar."
+                )
 
         tid = launch_single_tournament(
             conn,

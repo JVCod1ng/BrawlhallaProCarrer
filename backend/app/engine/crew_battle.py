@@ -189,7 +189,9 @@ def simulate_crew_bout(
     s2 = max(1, min(3, int(f2["stocks"])))
     start_s1, start_s2 = s1, s2
 
-    p1_stock_win = 1.0 / (1.0 + math.exp(-(pwr1 - pwr2) / 6.8))
+    involves_user = bool(series_row["involves_user"]) if "involves_user" in series_row.keys() else bool(p1["is_user"] or p2["is_user"])
+    stock_scale = 5.6 if involves_user else 4.2
+    p1_stock_win = 1.0 / (1.0 + math.exp(-(pwr1 - pwr2) / stock_scale))
     while s1 > 0 and s2 > 0:
         if rng.random() < p1_stock_win:
             s2 -= 1

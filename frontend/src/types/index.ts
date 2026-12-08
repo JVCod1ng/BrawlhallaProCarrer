@@ -89,6 +89,8 @@ export interface FriendItem {
   name: string;
   tagged_name: string;
   region: string;
+  effective_region?: string;
+  same_server?: boolean;
   main_legend: string;
   legend_portrait: string;
   overall: number;
@@ -375,6 +377,8 @@ export interface Player {
   is_user: number;
   is_retired_legend: number;
   region: string;
+  effective_region?: string;
+  same_server?: boolean;
   main_legend: string;
   secondary_legend: string;
   legend_portrait?: string;

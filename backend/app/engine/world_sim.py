@@ -33,6 +33,57 @@ def _fast_level_from_xp(xp: int) -> int:
 
 ALL_REGIONS = ["BRZ", "US-E", "US-W", "EU", "MENA", "SAF", "SEA", "AUS", "JPN"]
 
+# Authentic Brawlhalla OVR -> Target 1v1 ELO piecewise anchors (calibrated to real BRZ/NA/EU ladder!).
+# Eliminates low-OVR ELO inflation (e.g., 72-79 OVR inflating to 2400-2600!) while keeping 84-98 OVR Valhallan authentic.
+_OVR_ELO_ANCHORS: list[tuple[float, float]] = [
+    (50.0, 1120.0),
+    (60.0, 1280.0),
+    (65.0, 1490.0),
+    (70.0, 1700.0),
+    (72.0, 1880.0),
+    (73.0, 1965.0),
+    (74.0, 2030.0),
+    (75.0, 2095.0),
+    (76.0, 2155.0),
+    (77.0, 2215.0),
+    (78.0, 2265.0),
+    (79.0, 2315.0),
+    (80.0, 2370.0),
+    (82.0, 2440.0),
+    (85.0, 2545.0),
+    (88.0, 2645.0),
+    (91.0, 2745.0),
+    (94.0, 2835.0),
+    (97.0, 2925.0),
+    (99.0, 2990.0),
+]
+
+
+def ovr_to_target_elo(ovr: float, form: float = 75.0) -> float:
+    """Maps player Overall + Form to realistic Brawlhalla 1v1 ELO (prevents 75-79 OVR inflation into 2500-2600!)."""
+    o = max(45.0, min(99.0, float(ovr)))
+    if o <= _OVR_ELO_ANCHORS[0][0]:
+        base = _OVR_ELO_ANCHORS[0][1] - (_OVR_ELO_ANCHORS[0][0] - o) * 18.0
+    elif o >= _OVR_ELO_ANCHORS[-1][0]:
+        base = _OVR_ELO_ANCHORS[-1][1]
+    else:
+        base = 1700.0
+        for i in range(len(_OVR_ELO_ANCHORS) - 1):
+            x0, y0 = _OVR_ELO_ANCHORS[i]
+            x1, y1 = _OVR_ELO_ANCHORS[i + 1]
+            if x0 <= o <= x1:
+                t = (o - x0) / max(0.001, x1 - x0)
+                base = y0 + (y1 - y0) * t
+                break
+    return base + (float(form) - 75.0) * 1.5
+
+
+def ovr_elo_ceiling(ovr: float) -> int:
+    """Realistic hard ceiling per OVR so an OVR 75-79 grinder NEVER flukes into 2500-2600 ELO!"""
+    base = ovr_to_target_elo(ovr, form=75.0)
+    margin = 85.0 if ovr < 80 else (105.0 if ovr < 85 else (125.0 if ovr < 90 else 150.0))
+    return int(round(min(3120.0, base + margin)))
+
 # Real serious Brawlhalla Clan / Esports ORG pool for organic circuit expansion!
 # (name, tag, color_hex, preferred_tier)
 EMERGING_CLAN_ORGS: list[tuple[str, str, str, int]] = [
@@ -406,60 +457,70 @@ def _simulate_npc_ranked_ladder(
         peak = int(p["peak_elo_1v1"] or elo)
         form = int(p["form"] or 75)
 
-        target_elo = 1040.0 + ovr * 17.8 + (form - 75) * 3.8
-        post_reset_lag = (target_elo - elo) >= 240.0
+        base_target = ovr_to_target_elo(ovr, form=75.0)
+        target_elo = ovr_to_target_elo(ovr, form=form)
+        elo_cap = ovr_elo_ceiling(ovr)
+        post_reset_lag = (target_elo - elo) >= 220.0
+        over_inflated = elo > elo_cap
 
         # Active pros grind harder; players lagging far below true skill after a split reset recover rapidly!
         if post_reset_lag and ovr >= 80:
-            games = rng.randint(18, 34)
+            games = rng.randint(18, 32)
         elif post_reset_lag:
-            games = rng.randint(12, 24)
-        elif ovr >= 86 or elo >= 2200:
-            games = rng.randint(10, 26)
+            games = rng.randint(12, 22)
+        elif ovr >= 86 or elo >= 2300:
+            games = rng.randint(10, 24)
         elif elo >= 1750:
-            games = rng.randint(7, 20)
+            games = rng.randint(6, 16)
         else:
-            games = rng.randint(4, 14)
+            games = rng.randint(4, 12)
         total_1v1_games += games
 
-        elo_gap = (target_elo - elo) / (240.0 if post_reset_lag else 295.0)
-        streak_noise = rng.gauss(0.0, 0.10 if post_reset_lag else 0.13)
-        win_prob = max(0.22, min(0.86 if post_reset_lag else 0.81, 0.50 + elo_gap * 0.27 + streak_noise))
+        elo_gap = (target_elo - elo) / (210.0 if post_reset_lag else (180.0 if over_inflated else 255.0))
+        # Tighter Brawlhalla skill variance -> far fewer low-OVR freak win streaks ("zebras")!
+        streak_noise = rng.gauss(0.0, 0.055 if post_reset_lag else 0.060)
+        win_prob = max(0.20, min(0.86 if post_reset_lag else 0.78, 0.50 + elo_gap * 0.30 + streak_noise))
 
         wins_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         losses_add = games - wins_add
         net_w = wins_add - losses_add
 
         if post_reset_lag and elo < 2200:
-            k_per_game = 15.8
+            k_per_game = 15.0
         elif elo < 2200:
-            k_per_game = 13.8
+            k_per_game = 11.5
         elif elo < 2600:
-            k_per_game = 11.0
+            k_per_game = 9.5
         else:
-            k_per_game = 8.5
-        elo_delta = round(net_w * k_per_game + rng.uniform(-5.0, 5.0))
-        new_elo = max(950, min(3250, elo + elo_delta))
+            k_per_game = 7.8
+        elo_delta = round(net_w * k_per_game + rng.uniform(-3.0, 3.0))
+        if over_inflated:
+            # Gently pull previously inflated accounts back down to their realistic OVR band
+            raw_new = min(elo, max(round(target_elo), elo + min(-12, elo_delta)))
+            new_elo = max(950, min(elo_cap, raw_new))
+        else:
+            new_elo = max(950, min(elo_cap, elo + elo_delta))
         new_peak = max(peak, new_elo)
 
-        # Keep Individual 2v2 ELO alive & post-reset responsive so 2v2 matchmaking bands stay diverse!
+        # Keep Individual 2v2 ELO calibrated to the exact same realistic OVR curve!
         cur_2v2_ind = int(p["elo_2v2_ind"] or elo)
         peak_2v2_ind = int(p["peak_2v2_ind"] or cur_2v2_ind)
-        target_2v2_ind = max(1050.0, min(3120.0, target_elo - 20.0))
-        drift_2v2 = round((target_2v2_ind - cur_2v2_ind) * (0.28 if (target_2v2_ind - cur_2v2_ind) > 220 else 0.14) + rng.uniform(-22.0, 22.0))
-        new_2v2_ind = max(980, min(3180, cur_2v2_ind + drift_2v2))
+        target_2v2_ind = max(1020.0, min(3040.0, target_elo - 20.0))
+        cap_2v2_ind = max(1120, elo_cap - 10)
+        drift_2v2 = round((target_2v2_ind - cur_2v2_ind) * (0.28 if abs(target_2v2_ind - cur_2v2_ind) > 220 else 0.16) + rng.uniform(-12.0, 12.0))
+        new_2v2_ind = max(980, min(cap_2v2_ind, cur_2v2_ind + drift_2v2))
         new_peak_2v2_ind = max(peak_2v2_ind, new_2v2_ind)
 
         # Realistic 3v3 ELO (scarce unpopular queue: top pros sit around 2100..2385!)
         cur_3v3 = int(p["elo_3v3"] or 1500)
         peak_3v3 = int(p["peak_3v3"] or cur_3v3)
-        target_3v3 = max(1120.0, min(2355.0, 1020.0 + ovr * 13.4 + (form - 75) * 1.4))
-        drift_3v3 = round((target_3v3 - cur_3v3) * 0.16 + rng.uniform(-16.0, 16.0))
+        target_3v3 = max(1120.0, min(2355.0, 1020.0 + ovr * 13.4 + (form - 75) * 1.1))
+        drift_3v3 = round((target_3v3 - cur_3v3) * 0.16 + rng.uniform(-10.0, 10.0))
         new_3v3 = max(1000, min(2390, cur_3v3 + drift_3v3))
         new_peak_3v3 = max(peak_3v3, new_3v3)
 
-        form_shift = max(-9, min(9, round(net_w * 1.3 + rng.uniform(-3.0, 3.0))))
-        new_form = max(45, min(99, form + form_shift))
+        form_shift = max(-7, min(7, round(net_w * 1.0 + rng.uniform(-2.0, 2.0))))
+        new_form = max(48, min(96, form + form_shift))
 
         # Slower, realistic Legend XP gain (~42% slower than v0.16) synced into `top_legends_json`!
         cur_lv = max(1, int(p["main_legend_level"] or 1))
@@ -528,19 +589,25 @@ def _simulate_npc_ranked_ladder(
         elo = int(d["elo_2v2"])
         peak = int(d["peak_elo_2v2"] or elo)
 
-        # Realistic 2v2 ELO ceiling mirroring 1v1 (prevents 3150-3350 runaway duos!)
-        target_elo = min(3060.0, 1035.0 + avg_ovr * 17.5 + (chem - 60) * 1.65)
-        post_reset_lag = (target_elo - elo) >= 240.0
-        if not post_reset_lag and rng.random() > 0.80:
+        # Realistic 2v2 ELO calibrated to the exact same OVR curve as 1v1 (prevents 75-79 OVR & 3150+ runaway duos!)
+        base_duo = ovr_to_target_elo(avg_ovr, form=75.0) - 15.0
+        target_elo = min(3020.0, base_duo + (chem - 65) * 1.15)
+        duo_cap = max(1150, ovr_elo_ceiling(avg_ovr) + 5)
+        post_reset_lag = (target_elo - elo) >= 220.0
+        over_inflated = elo > duo_cap
+        if not post_reset_lag and not over_inflated and rng.random() > 0.80:
             continue
 
-        games = rng.randint(12, 24) if post_reset_lag else rng.randint(6, 16)
-        win_prob = max(0.24, min(0.84 if post_reset_lag else 0.79, 0.50 + ((target_elo - elo) / 270.0) * 0.25 + rng.gauss(0.0, 0.11)))
+        games = rng.randint(12, 22) if post_reset_lag else rng.randint(6, 14)
+        win_prob = max(0.22, min(0.84 if post_reset_lag else 0.77, 0.50 + ((target_elo - elo) / 245.0) * 0.28 + rng.gauss(0.0, 0.055)))
         w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         l_add = games - w_add
-        k_2v2 = 14.5 if (post_reset_lag and elo < 2200) else (12.0 if elo < 2450 else 8.5)
-        delta = round((w_add - l_add) * k_2v2 + rng.uniform(-4.0, 4.0))
-        new_elo = max(1000, min(3120, elo + delta))
+        k_2v2 = 14.0 if (post_reset_lag and elo < 2200) else (10.5 if elo < 2450 else 7.8)
+        delta = round((w_add - l_add) * k_2v2 + rng.uniform(-3.0, 3.0))
+        if over_inflated:
+            new_elo = max(1000, min(duo_cap, min(elo, max(round(target_elo), elo + min(-12, delta)))))
+        else:
+            new_elo = max(1000, min(duo_cap, elo + delta))
         new_peak = max(peak, new_elo)
         new_chem = max(35, min(100, chem + (1 if w_add > l_add else (-1 if l_add - w_add >= 3 else 0))))
         d_updates.append((new_elo, new_peak, int(d["wins"]) + w_add, int(d["losses"]) + l_add, new_chem, d["id"]))
@@ -996,7 +1063,7 @@ def _simulate_other_region_camps(
             if len(contenders) >= 8:
                 scored = sorted(
                     contenders,
-                    key=lambda r: float(r["overall"]) + (int(r["form"] or 75) - 75) * 0.12 + rng.gauss(0, 4.5),
+                    key=lambda r: float(r["overall"]) + (int(r["form"] or 75) - 75) * 0.08 + rng.gauss(0, 2.1),
                     reverse=True,
                 )[:8]
                 updates = []
@@ -1021,21 +1088,23 @@ def _simulate_other_region_camps(
         if "2v2" in modes and prize_2v2 > 0:
             duo_contenders = conn.execute(
                 """
-                SELECT d.id, d.player1_id, d.player2_id, d.elo_2v2, d.chemistry
+                SELECT d.id, d.player1_id, d.player2_id, d.elo_2v2, d.chemistry,
+                       (p1.overall + p2.overall) / 2.0 AS avg_ovr
                 FROM duos d
                 JOIN players p1 ON p1.id = d.player1_id
                 JOIN players p2 ON p2.id = d.player2_id
                 WHERE d.career_id = ? AND d.is_active = 1 AND d.region = ?
+                  AND p1.region = ? AND p2.region = ?
                   AND p1.is_user = 0 AND p2.is_user = 0
                 ORDER BY d.pr_score DESC, d.elo_2v2 DESC
                 LIMIT 16
                 """,
-                (career_id, reg),
+                (career_id, reg, reg, reg),
             ).fetchall()
             if len(duo_contenders) >= 8:
                 scored_d = sorted(
                     duo_contenders,
-                    key=lambda r: float(r["elo_2v2"]) + int(r["chemistry"] or 60) * 1.5 + rng.gauss(0, 120.0),
+                    key=lambda r: float(r["avg_ovr"]) * 28.0 + float(r["elo_2v2"]) * 0.25 + int(r["chemistry"] or 60) * 1.2 + rng.gauss(0, 55.0),
                     reverse=True,
                 )[:8]
                 d_upd = []
@@ -1072,9 +1141,9 @@ def simulate_daily_micro_tick(
     user_active_region: Optional[str] = None,
 ) -> dict:
     """
-    Fast daily ladder activity tick for Tue-Sun (v0.17.0):
+    Fast daily ladder activity tick for Tue-Sun (v0.17.1):
       - Covers Top 180 + ALL OVR >= 84 in user's active server + ALL OVR >= 88 globally + Top 50 per other server + Priority Cohort!
-      - Keeps 1v1, Individual 2v2, active 2v2 Duos, and `top_legends_json` Legend XP moving every single day!
+      - Calibrated to realistic Brawlhalla OVR-to-ELO curve (ZERO low-OVR inflation!).
     """
     active_reg = user_active_region or _resolve_career_active_region(conn, career_id)
 
@@ -1112,28 +1181,35 @@ def simulate_daily_micro_tick(
         elo = int(p["elo_1v1"])
         peak = int(p["peak_elo_1v1"] or elo)
         form = int(p["form"] or 75)
-        target_elo = 1040.0 + ovr * 17.8 + (form - 75) * 3.8
-        post_reset_lag = (target_elo - elo) >= 260.0
+        target_elo = ovr_to_target_elo(ovr, form=form)
+        elo_cap = ovr_elo_ceiling(ovr)
+        post_reset_lag = (target_elo - elo) >= 240.0
+        over_inflated = elo > elo_cap
 
-        if not post_reset_lag and rng.random() > 0.65:
+        if not post_reset_lag and not over_inflated and rng.random() > 0.65:
             continue
-        games = rng.randint(5, 11) if post_reset_lag else rng.randint(2, 7)
+        games = rng.randint(5, 11) if post_reset_lag else rng.randint(2, 6)
         games_total += games
 
-        win_prob = max(0.24, min(0.85 if post_reset_lag else 0.79, 0.50 + ((target_elo - elo) / (250.0 if post_reset_lag else 300.0)) * 0.26 + rng.gauss(0.0, 0.10)))
+        win_prob = max(0.22, min(0.85 if post_reset_lag else 0.77, 0.50 + ((target_elo - elo) / (220.0 if post_reset_lag else 260.0)) * 0.28 + rng.gauss(0.0, 0.048)))
         w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         l_add = games - w_add
-        k = 15.0 if (post_reset_lag and elo < 2200) else (12.8 if elo < 2300 else 9.5)
-        new_elo = max(950, min(3250, elo + round((w_add - l_add) * k + rng.uniform(-3.0, 3.0))))
+        k = 14.5 if (post_reset_lag and elo < 2200) else (10.5 if elo < 2300 else 8.2)
+        delta_d = round((w_add - l_add) * k + rng.uniform(-2.0, 2.0))
+        if over_inflated:
+            new_elo = max(950, min(elo_cap, min(elo, max(round(target_elo), elo + min(-10, delta_d)))))
+        else:
+            new_elo = max(950, min(elo_cap, elo + delta_d))
         new_peak = max(peak, new_elo)
 
         cur_2v2_ind = int(p["elo_2v2_ind"] or elo)
         peak_2v2_ind = int(p["peak_2v2_ind"] or cur_2v2_ind)
-        target_2v2_ind = max(1050.0, min(3120.0, target_elo - 20.0))
-        new_2v2_ind = max(980, min(3180, cur_2v2_ind + round((target_2v2_ind - cur_2v2_ind) * (0.16 if post_reset_lag else 0.08) + rng.uniform(-10.0, 10.0))))
+        target_2v2_ind = max(1020.0, min(3040.0, target_elo - 20.0))
+        cap_2v2_ind = max(1120, elo_cap - 10)
+        new_2v2_ind = max(980, min(cap_2v2_ind, cur_2v2_ind + round((target_2v2_ind - cur_2v2_ind) * (0.18 if (post_reset_lag or cur_2v2_ind > cap_2v2_ind) else 0.09) + rng.uniform(-6.0, 6.0))))
         new_peak_2v2_ind = max(peak_2v2_ind, new_2v2_ind)
 
-        new_form = max(45, min(99, form + max(-3, min(3, w_add - l_add))))
+        new_form = max(48, min(96, form + max(-3, min(3, w_add - l_add))))
         cur_lv = max(1, int(p["main_legend_level"] or 1))
         cur_xp = max(int(p["main_xp"] or 0), round(140 * ((cur_lv - 1) ** 1.62)) if cur_lv > 1 else 0)
         xp_gain = w_add * rng.randint(58, 76) + l_add * rng.randint(28, 42)
@@ -1194,16 +1270,22 @@ def simulate_daily_micro_tick(
         avg_ovr = (int(d["o1"]) + int(d["o2"])) / 2.0
         elo = int(d["elo_2v2"])
         peak = int(d["peak_elo_2v2"] or elo)
-        target_elo = min(3060.0, 1035.0 + avg_ovr * 17.5 + (int(d["chemistry"] or 60) - 60) * 1.65)
-        post_reset_lag = (target_elo - elo) >= 240.0
-        if not post_reset_lag and rng.random() > 0.38:
+        target_elo = min(3020.0, ovr_to_target_elo(avg_ovr, form=75.0) - 15.0 + (int(d["chemistry"] or 60) - 65) * 1.15)
+        duo_cap = max(1150, ovr_elo_ceiling(avg_ovr) + 5)
+        post_reset_lag = (target_elo - elo) >= 220.0
+        over_inflated = elo > duo_cap
+        if not post_reset_lag and not over_inflated and rng.random() > 0.38:
             continue
         games = rng.randint(3, 6) if post_reset_lag else rng.randint(1, 3)
-        win_prob = max(0.25, min(0.83 if post_reset_lag else 0.78, 0.50 + ((target_elo - elo) / 270.0) * 0.25 + rng.gauss(0.0, 0.10)))
+        win_prob = max(0.22, min(0.83 if post_reset_lag else 0.76, 0.50 + ((target_elo - elo) / 245.0) * 0.27 + rng.gauss(0.0, 0.048)))
         w_add = sum(1 for _ in range(games) if rng.random() < win_prob)
         l_add = games - w_add
-        k_2 = 13.5 if (post_reset_lag and elo < 2200) else 10.5
-        new_elo = max(1000, min(3120, elo + round((w_add - l_add) * k_2)))
+        k_2 = 13.0 if (post_reset_lag and elo < 2200) else 9.0
+        delta_2 = round((w_add - l_add) * k_2)
+        if over_inflated:
+            new_elo = max(1000, min(duo_cap, min(elo, max(round(target_elo), elo + min(-10, delta_2)))))
+        else:
+            new_elo = max(1000, min(duo_cap, elo + delta_2))
         d_updates.append((new_elo, max(peak, new_elo), int(d["wins"]) + w_add, int(d["losses"]) + l_add, d["id"]))
 
     if d_updates:
@@ -1254,7 +1336,7 @@ def _simulate_same_org_duo_formation(
 
         members = conn.execute(
             """
-            SELECT id, name, region, bootcamp_region, overall, elo_1v1, elo_2v2
+            SELECT id, name, region, bootcamp_region, bootcamp_weeks_remaining, overall, elo_1v1, elo_2v2
             FROM players
             WHERE career_id = ? AND organization_id = ? AND is_user = 0
             ORDER BY overall DESC
@@ -1264,11 +1346,15 @@ def _simulate_same_org_duo_formation(
         if len(members) < 2:
             continue
 
-        # Group by effective competitive region
+        # Group strictly by effective active competitive region (never pair expired bootcamps or cross-server teammates!)
         by_reg: dict[str, list[sqlite3.Row]] = {}
         for m in members:
-            eff_r = m["bootcamp_region"] or m["region"]
-            by_reg.setdefault(eff_r, []).append(m)
+            eff_r = (
+                m["bootcamp_region"]
+                if (m["bootcamp_region"] and int(m["bootcamp_weeks_remaining"] or 0) > 0)
+                else m["region"]
+            )
+            by_reg.setdefault(str(eff_r), []).append(m)
 
         # Players already in an active same-ORG duo or active ORG duo trial
         busy_pids: set[int] = set()

@@ -283,8 +283,69 @@ def assert_same_active_server(career: sqlite3.Row, target_player: sqlite3.Row) -
     if t_reg != u_reg:
         raise ValueError(
             f"Este jogador pertence ao servidor {t_reg}, para jogar com ele, você precisa estar lá. "
-            f"Você pode fazer um Bootcamp em {t_reg} na aba ORG!"
+            f"Você pode fazer um Bootcamp em {t_reg} na aba Loja (Bootcamp & Contratos) ou pela sua ORG!"
         )
+
+
+def assert_user_team_on_server(
+    conn: sqlite3.Connection,
+    career: sqlite3.Row,
+    mode: str,
+    target_region: str,
+) -> None:
+    """
+    Blocks entering a REGIONAL 2v2 or 3v3 Camp if the user's active Camp Duo / Trio partner(s)
+    are currently on a DIFFERENT server (e.g. User traveled to JPN on Bootcamp while Duo stayed in BRZ!).
+    """
+    uid = int(career["user_player_id"])
+    cid = int(career["id"])
+    if mode == "2v2":
+        user_duo = conn.execute(
+            """
+            SELECT player1_id, player2_id FROM duos
+            WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ?)
+            ORDER BY is_camp_duo DESC, elo_2v2 DESC, id DESC LIMIT 1
+            """,
+            (cid, uid, uid),
+        ).fetchone()
+        if not user_duo:
+            raise ValueError("Você precisa formar uma dupla ativa no Duo 2v2 para disputar este Camp 2v2!")
+        pid = int(user_duo["player2_id"]) if int(user_duo["player1_id"]) == uid else int(user_duo["player1_id"])
+        partner = conn.execute(
+            "SELECT name, region, bootcamp_region, bootcamp_weeks_remaining FROM players WHERE id = ?",
+            (pid,),
+        ).fetchone()
+        if partner:
+            p_reg = effective_player_region(partner)
+            if p_reg != target_region:
+                raise ValueError(
+                    f"Seu duo de Camps ({partner['name']}) está no servidor {p_reg}, mas este campeonato é no servidor {target_region}! "
+                    f"Leve-o para um Bootcamp em {target_region} pela sua ORG, forme uma dupla local de {target_region} no Duo 2v2 ou recuse o convite."
+                )
+    elif mode == "3v3":
+        user_trio = conn.execute(
+            """
+            SELECT player1_id, player2_id, player3_id FROM trios
+            WHERE career_id = ? AND is_active = 1 AND (player1_id = ? OR player2_id = ? OR player3_id = ?)
+            ORDER BY is_camp_trio DESC, elo_3v3 DESC, id DESC LIMIT 1
+            """,
+            (cid, uid, uid, uid),
+        ).fetchone()
+        if not user_trio:
+            raise ValueError("Você precisa formar um trio ativo no Trio 3v3 para disputar este Camp 3v3!")
+        for pid in (user_trio["player1_id"], user_trio["player2_id"], user_trio["player3_id"]):
+            if pid and int(pid) != uid:
+                partner = conn.execute(
+                    "SELECT name, region, bootcamp_region, bootcamp_weeks_remaining FROM players WHERE id = ?",
+                    (int(pid),),
+                ).fetchone()
+                if partner:
+                    p_reg = effective_player_region(partner)
+                    if p_reg != target_region:
+                        raise ValueError(
+                            f"Seu parceiro de Trio ({partner['name']}) está no servidor {p_reg}, mas este campeonato é no servidor {target_region}! "
+                            f"Leve-o para um Bootcamp em {target_region} ou monte um trio local de {target_region} antes de entrar."
+                        )
 
 
 def launch_single_tournament(
@@ -316,6 +377,10 @@ def launch_single_tournament(
         return None
     if mode not in ev["modes"]:
         return None
+
+    # Strictly block joining a REGIONAL 2v2/3v3 Camp if your partner(s) are on a DIFFERENT server!
+    if include_user and ev["scope"] == "regional" and mode in ("2v2", "3v3"):
+        assert_user_team_on_server(conn, career, mode, active_region)
 
     existing = conn.execute(
         "SELECT id FROM tournaments WHERE career_id = ? AND event_date = ? AND mode = ?",
@@ -862,21 +927,29 @@ def _seed_2v2_entries(
             ).fetchall()
 
         free_solos = [r for r in solo_pool if r["id"] not in used_pids]
-        for r in free_solos[: missing_duos * 2]:
-            used_pids.add(r["id"])
+        # Group free solos by region so even global fallback pairings NEVER mix cross-region teammates!
+        by_sreg: dict[str, list[sqlite3.Row]] = {}
+        for r in free_solos:
+            by_sreg.setdefault(active_region if scope == "regional" else str(r["region"]), []).append(r)
 
         temp_rows = []
-        for i in range(0, min(len(free_solos) - 1, missing_duos * 2), 2):
-            a, b = free_solos[i], free_solos[i + 1]
-            avg_e = round((a["elo_2v2"] + b["elo_2v2"]) / 2)
-            avg_pr = round((float(a["pr_score_2v2"] or 0.0) + float(b["pr_score_2v2"] or 0.0)) / 2.0, 1)
-            temp_rows.append(
-                (
-                    career_id, a["id"], b["id"], f"{a['name']} & {b['name']}",
-                    active_region if scope == "regional" else a["region"],
-                    60, avg_e, avg_e, None, 10, 1, 0, 0, avg_pr, 0, career["week"],
+        for sreg, spool in by_sreg.items():
+            for i in range(0, len(spool) - 1, 2):
+                if len(temp_rows) >= missing_duos:
+                    break
+                a, b = spool[i], spool[i + 1]
+                used_pids.update([a["id"], b["id"]])
+                avg_e = round((a["elo_2v2"] + b["elo_2v2"]) / 2)
+                avg_pr = round((float(a["pr_score_2v2"] or 0.0) + float(b["pr_score_2v2"] or 0.0)) / 2.0, 1)
+                temp_rows.append(
+                    (
+                        career_id, a["id"], b["id"], f"{a['name']} & {b['name']}",
+                        sreg,
+                        60, avg_e, avg_e, None, 10, 1, 0, 0, avg_pr, 0, career["week"],
+                    )
                 )
-            )
+            if len(temp_rows) >= missing_duos:
+                break
         if temp_rows:
             cur_max = conn.execute("SELECT COALESCE(MAX(id), 0) FROM duos").fetchone()[0]
             conn.executemany(
@@ -982,14 +1055,18 @@ def _seed_3v3_entries(
             need_reg = 4 - len(reg_picked)
             reg_trios = conn.execute(
                 """
-                SELECT id, team_name, elo_3v3, pr_score, player1_id, player2_id, player3_id
-                FROM trios
-                WHERE career_id = ? AND is_active = 1 AND region = ?
-                  AND player1_id != ? AND player2_id != ? AND player3_id != ?
-                ORDER BY pr_score DESC, elo_3v3 DESC
+                SELECT t.id, t.team_name, t.elo_3v3, t.pr_score, t.player1_id, t.player2_id, t.player3_id
+                FROM trios t
+                JOIN players p1 ON p1.id = t.player1_id
+                JOIN players p2 ON p2.id = t.player2_id
+                JOIN players p3 ON p3.id = t.player3_id
+                WHERE t.career_id = ? AND t.is_active = 1 AND t.region = ?
+                  AND p1.region = ? AND p2.region = ? AND p3.region = ?
+                  AND t.player1_id != ? AND t.player2_id != ? AND t.player3_id != ?
+                ORDER BY t.pr_score DESC, t.elo_3v3 DESC
                 LIMIT 16
                 """,
-                (career_id, reg, user_id, user_id, user_id),
+                (career_id, reg, reg, reg, reg, user_id, user_id, user_id),
             ).fetchall()
             for tr in reg_trios:
                 if len(reg_picked) >= 4:
@@ -1055,12 +1132,25 @@ def _seed_3v3_entries(
                 """
                 SELECT t.id, t.team_name, t.elo_3v3, t.pr_score, t.player1_id, t.player2_id, t.player3_id
                 FROM trios t
-                WHERE t.career_id = ? AND t.is_active = 1 AND t.region = ?
+                JOIN players p1 ON p1.id = t.player1_id
+                JOIN players p2 ON p2.id = t.player2_id
+                JOIN players p3 ON p3.id = t.player3_id
+                WHERE t.career_id = ? AND t.is_active = 1
+                  AND (p1.region = ? OR (p1.bootcamp_region = ? AND p1.bootcamp_weeks_remaining > 0))
+                  AND (p2.region = ? OR (p2.bootcamp_region = ? AND p2.bootcamp_weeks_remaining > 0))
+                  AND (p3.region = ? OR (p3.bootcamp_region = ? AND p3.bootcamp_weeks_remaining > 0))
                   AND t.player1_id != ? AND t.player2_id != ? AND t.player3_id != ?
                 ORDER BY t.pr_score DESC, t.elo_3v3 DESC
                 LIMIT ?
                 """,
-                (career_id, active_region, user_id, user_id, user_id, need_npc * 2),
+                (
+                    career_id,
+                    active_region, active_region,
+                    active_region, active_region,
+                    active_region, active_region,
+                    user_id, user_id, user_id,
+                    need_npc * 2,
+                ),
             ).fetchall()
         )
     else:
@@ -1342,13 +1432,22 @@ def create_ranked_series(
             opp_trios = conn.execute(
                 """
                 SELECT t.* FROM trios t
-                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ? AND t.region = ?
+                JOIN players p1 ON p1.id = t.player1_id
+                JOIN players p2 ON p2.id = t.player2_id
+                JOIN players p3 ON p3.id = t.player3_id
+                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ?
+                  AND (p1.region = ? OR (p1.bootcamp_region = ? AND p1.bootcamp_weeks_remaining > 0))
+                  AND (p2.region = ? OR (p2.bootcamp_region = ? AND p2.bootcamp_weeks_remaining > 0))
+                  AND (p3.region = ? OR (p3.bootcamp_region = ? AND p3.bootcamp_weeks_remaining > 0))
                   AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
                   AND t.elo_3v3 BETWEEN ? AND ?
                 ORDER BY RANDOM() LIMIT 18
                 """,
                 (
-                    career_id, user_trio["id"], active_region,
+                    career_id, user_trio["id"],
+                    active_region, active_region,
+                    active_region, active_region,
+                    active_region, active_region,
                     p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
                     team_mmr - band, team_mmr + band,
                 ),
@@ -1359,31 +1458,39 @@ def create_ranked_series(
             opp_trios = conn.execute(
                 """
                 SELECT t.* FROM trios t
-                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ? AND t.region = ?
+                JOIN players p1 ON p1.id = t.player1_id
+                JOIN players p2 ON p2.id = t.player2_id
+                JOIN players p3 ON p3.id = t.player3_id
+                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ?
+                  AND (p1.region = ? OR (p1.bootcamp_region = ? AND p1.bootcamp_weeks_remaining > 0))
+                  AND (p2.region = ? OR (p2.bootcamp_region = ? AND p2.bootcamp_weeks_remaining > 0))
+                  AND (p3.region = ? OR (p3.bootcamp_region = ? AND p3.bootcamp_weeks_remaining > 0))
                   AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
                 ORDER BY ABS(t.elo_3v3 - ?) ASC LIMIT 16
                 """,
                 (
-                    career_id, user_trio["id"], active_region,
+                    career_id, user_trio["id"],
+                    active_region, active_region,
+                    active_region, active_region,
+                    active_region, active_region,
                     p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
                     team_mmr,
                 ),
             ).fetchall()
         if not opp_trios:
-            # Ultra-rare safety fallback ONLY if a tiny test DB has 0 trios in active_region
-            opp_trios = conn.execute(
+            # Local-only pickup trio if active_region has 0 pre-built trios
+            loc_3 = conn.execute(
                 """
-                SELECT t.* FROM trios t
-                WHERE t.career_id = ? AND t.is_active = 1 AND t.id != ?
-                  AND t.player1_id NOT IN (?, ?, ?) AND t.player2_id NOT IN (?, ?, ?) AND t.player3_id NOT IN (?, ?, ?)
-                ORDER BY ABS(t.elo_3v3 - ?) ASC LIMIT 10
+                SELECT id FROM players
+                WHERE career_id = ? AND is_user = 0
+                  AND (region = ? OR (bootcamp_region = ? AND bootcamp_weeks_remaining > 0))
+                  AND id NOT IN (?, ?, ?)
+                ORDER BY ABS(elo_1v1 - ?) ASC LIMIT 3
                 """,
-                (
-                    career_id, user_trio["id"],
-                    p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id, p1a_id, p1b_id, p1c_id,
-                    team_mmr,
-                ),
+                (career_id, active_region, active_region, p1a_id, p1b_id, p1c_id, team_mmr),
             ).fetchall()
+            if len(loc_3) == 3:
+                opp_trios = [{"player1_id": loc_3[0]["id"], "player2_id": loc_3[1]["id"], "player3_id": loc_3[2]["id"]}]
 
         fresh_trios = [t for t in opp_trios if int(t["player1_id"]) not in recent_opps]
         chosen_trio = random.choice(fresh_trios or opp_trios)
@@ -1426,12 +1533,19 @@ def create_ranked_series(
                 FROM duos d
                 JOIN players p1 ON p1.id = d.player1_id
                 JOIN players p2 ON p2.id = d.player2_id
-                WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ? AND d.region = ?
+                WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ?
+                  AND (p1.region = ? OR (p1.bootcamp_region = ? AND p1.bootcamp_weeks_remaining > 0))
+                  AND (p2.region = ? OR (p2.bootcamp_region = ? AND p2.bootcamp_weeks_remaining > 0))
                   AND d.player1_id NOT IN (?, ?) AND d.player2_id NOT IN (?, ?)
                   AND ((COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0) BETWEEN ? AND ?
                 ORDER BY RANDOM() LIMIT 20
                 """,
-                (career_id, user_duo["id"], active_region, user["id"], p_id, user["id"], p_id, team_mmr - band, team_mmr + band),
+                (
+                    career_id, user_duo["id"],
+                    active_region, active_region, active_region, active_region,
+                    user["id"], p_id, user["id"], p_id,
+                    team_mmr - band, team_mmr + band,
+                ),
             ).fetchall()
             if len(opp_duos) >= 8:
                 break
@@ -1442,27 +1556,33 @@ def create_ranked_series(
                 FROM duos d
                 JOIN players p1 ON p1.id = d.player1_id
                 JOIN players p2 ON p2.id = d.player2_id
-                WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ? AND d.region = ?
+                WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ?
+                  AND (p1.region = ? OR (p1.bootcamp_region = ? AND p1.bootcamp_weeks_remaining > 0))
+                  AND (p2.region = ? OR (p2.bootcamp_region = ? AND p2.bootcamp_weeks_remaining > 0))
                   AND d.player1_id NOT IN (?, ?) AND d.player2_id NOT IN (?, ?)
                 ORDER BY ABS(((COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0) - ?) ASC
                 LIMIT 20
                 """,
-                (career_id, user_duo["id"], active_region, user["id"], p_id, user["id"], p_id, team_mmr),
+                (
+                    career_id, user_duo["id"],
+                    active_region, active_region, active_region, active_region,
+                    user["id"], p_id, user["id"], p_id,
+                    team_mmr,
+                ),
             ).fetchall()
         if not opp_duos:
-            opp_duos = conn.execute(
+            loc_2 = conn.execute(
                 """
-                SELECT d.*
-                FROM duos d
-                JOIN players p1 ON p1.id = d.player1_id
-                JOIN players p2 ON p2.id = d.player2_id
-                WHERE d.career_id = ? AND d.is_active = 1 AND d.id != ?
-                  AND d.player1_id NOT IN (?, ?) AND d.player2_id NOT IN (?, ?)
-                ORDER BY ABS(((COALESCE(p1.elo_2v2_individual, p1.elo_2v2, 1500) + COALESCE(p2.elo_2v2_individual, p2.elo_2v2, 1500)) / 2.0) - ?) ASC
-                LIMIT 10
+                SELECT id FROM players
+                WHERE career_id = ? AND is_user = 0
+                  AND (region = ? OR (bootcamp_region = ? AND bootcamp_weeks_remaining > 0))
+                  AND id NOT IN (?, ?)
+                ORDER BY ABS(elo_1v1 - ?) ASC LIMIT 2
                 """,
-                (career_id, user_duo["id"], user["id"], p_id, user["id"], p_id, team_mmr),
+                (career_id, active_region, active_region, user["id"], p_id, team_mmr),
             ).fetchall()
+            if len(loc_2) == 2:
+                opp_duos = [{"player1_id": loc_2[0]["id"], "player2_id": loc_2[1]["id"]}]
 
         fresh_duos = [
             d for d in opp_duos

@@ -427,6 +427,18 @@ def refresh_daily_friends_status(
     eligible_inviters: list[tuple[float, dict]] = []
 
     for fr in f_rows:
+        f_reg = (
+            fr["bootcamp_region"]
+            if (fr["bootcamp_region"] and (fr["bootcamp_weeks_remaining"] or 0) > 0)
+            else fr["region"]
+        )
+        # Immediately revoke any stale 2v2 invite from an out-of-server friend (e.g. user started Bootcamp!)
+        if f_reg != active_reg and int(fr["wants_2v2_today"] or 0) == 1:
+            conn.execute(
+                "UPDATE friends SET wants_2v2_today = 0, status_text = 'Online • Outro Servidor' WHERE id = ?",
+                (fr["id"],),
+            )
+            dismiss_friend_invite(conn, career_id, int(fr["player_id"]), inbox_status="expired")
         if fr["online_refreshed_date"] == iso_date:
             continue
         r1 = _daily_friend_roll(career_id, fr["player_id"], iso_date)
@@ -438,12 +450,9 @@ def refresh_daily_friends_status(
         is_online = 1 if r1 < online_prob else 0
 
         if is_online:
-            f_reg = (
-                fr["bootcamp_region"]
-                if (fr["bootcamp_region"] and (fr["bootcamp_weeks_remaining"] or 0) > 0)
-                else fr["region"]
-            )
-            if r2 < 0.52:
+            if f_reg != active_reg:
+                status_text = f"Online • Servidor {f_reg}"
+            elif r2 < 0.52:
                 status_text = "Online • Disponível p/ 2v2"
             elif r2 < 0.78:
                 status_text = "Online • Em Fila Ranked 1v1"
@@ -666,16 +675,25 @@ def dismiss_friend_invite(
 
 
 def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
-    career = conn.execute("SELECT user_player_id, career_date FROM careers WHERE id = ?", (career_id,)).fetchone()
+    career = conn.execute(
+        "SELECT user_player_id, career_date, region, bootcamp_region, bootcamp_weeks_remaining FROM careers WHERE id = ?",
+        (career_id,),
+    ).fetchone()
     if not career:
         return []
     uid = career["user_player_id"]
     iso_date = career["career_date"] or "2026-01-05"
+    active_reg = (
+        career["bootcamp_region"]
+        if (career["bootcamp_region"] and (career["bootcamp_weeks_remaining"] or 0) > 0)
+        else career["region"]
+    )
     refresh_daily_friends_status(conn, career_id, iso_date, send_inbox_invite=False)
 
     rows = conn.execute(
         """
-        SELECT f.*, p.name, p.region, p.overall, p.elo_1v1, p.wins_1v1, p.main_legend,
+        SELECT f.*, p.name, p.region, p.bootcamp_region, p.bootcamp_weeks_remaining,
+               p.overall, p.elo_1v1, p.wins_1v1, p.main_legend,
                p.equipped_skin_id,
                p.main_legend_level, p.secondary_legend, p.secondary_legend_level, p.account_level,
                p.bcx_titles_1v1, p.bcx_titles_2v2, p.midseason_titles_1v1, p.midseason_titles_2v2,
@@ -721,6 +739,12 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
         prestige = build_player_prestige_fields(conn, r, active_legend=r["main_legend"])
         srel = secret_rels.get(int(r["player_id"]))
         is_z = srel is not None
+        eff_reg = (
+            r["bootcamp_region"]
+            if (r["bootcamp_region"] and (r["bootcamp_weeks_remaining"] or 0) > 0)
+            else r["region"]
+        )
+        same_srv = eff_reg == active_reg
         out.append(
             {
                 "id": r["id"],
@@ -730,6 +754,8 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
                 "org_name": r["org_name"],
                 "org_color": r["org_color"],
                 "region": r["region"],
+                "effective_region": eff_reg,
+                "same_server": same_srv,
                 "overall": r["overall"],
                 "elo_1v1": r["elo_1v1"],
                 "main_legend": r["main_legend"],
@@ -740,7 +766,7 @@ def get_friends_list(conn: sqlite3.Connection, career_id: int) -> list[dict]:
                 "is_online_today": bool(r["is_online_today"]),
                 "is_online": bool(r["is_online_today"]),
                 "status_text": r["status_text"],
-                "wants_2v2_today": bool(r["wants_2v2_today"]),
+                "wants_2v2_today": bool(r["wants_2v2_today"]) and same_srv,
                 "added_date": r["added_date"],
                 "is_zattana": is_z,
                 "character_key": srel["character_key"] if srel else None,

@@ -230,6 +230,12 @@ def maybe_trigger_daily_duo_interaction(
     partner = ctx["partner"]
     user = ctx["user"]
 
+    # Do not trigger Ranked/practice callouts while Camp Duo partner is in a different active server!
+    if not force_type:
+        from app.engine.season import _effective_user_region, effective_player_region
+        if effective_player_region(partner) != _effective_user_region(ctx["career"]):
+            return None
+
     open_cnt = conn.execute(
         "SELECT COUNT(*) FROM duo_interactions WHERE career_id = ? AND duo_id = ? AND status IN ('pending', 'active')",
         (career_id, duo["id"]),

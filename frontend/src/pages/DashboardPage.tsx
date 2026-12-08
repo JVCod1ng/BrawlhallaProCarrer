@@ -889,7 +889,7 @@ export function DashboardPage({
                   </div>
                 )}
 
-                {f.wants_2v2_today ? (
+                {f.wants_2v2_today && f.same_server !== false ? (
                   <div className="space-y-1.5 pt-1 border-t border-[#4f3d14]">
                     <div className="text-[10px] text-[#ffd700] uppercase font-bold flex items-center gap-1">
                       <Sparkles className="w-3 h-3 animate-pulse" /> Chamou você p/ Ranked 2v2!
@@ -941,15 +941,24 @@ export function DashboardPage({
                         </button>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy || !f.is_online || rankedLeft <= 0}
-                      onClick={() => handlePlayFriend2v2(f.player_id, f.name)}
-                      title={f.is_online ? "Jogar Ranked 2v2 com este amigo" : "Amigo offline hoje"}
-                      className="brawl-btn-blue px-2.5 py-1 text-[10px] uppercase inline-flex items-center gap-1 cursor-pointer disabled:opacity-35"
-                    >
-                      <Users className="w-3 h-3" /> Chamar 2v2
-                    </button>
+                    {f.same_server === false ? (
+                      <span
+                        title={`Este jogador está no servidor ${f.effective_region || f.region}. Faça um Bootcamp em ${f.effective_region || f.region} para jogar juntos!`}
+                        className="rounded bg-[#1a2433] border border-[#324a63] px-2 py-1 text-[9.5px] font-bold uppercase text-[#8ba5bf]"
+                      >
+                        Srv {f.effective_region || f.region}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy || !f.is_online || rankedLeft <= 0}
+                        onClick={() => handlePlayFriend2v2(f.player_id, f.name)}
+                        title={f.is_online ? "Jogar Ranked 2v2 com este amigo" : "Amigo offline hoje"}
+                        className="brawl-btn-blue px-2.5 py-1 text-[10px] uppercase inline-flex items-center gap-1 cursor-pointer disabled:opacity-35"
+                      >
+                        <Users className="w-3 h-3" /> Chamar 2v2
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

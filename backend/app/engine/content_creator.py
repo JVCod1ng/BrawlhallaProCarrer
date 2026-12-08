@@ -839,11 +839,14 @@ def maybe_trigger_ranked_fan_friend_request(
         return False
     rng = rng or random.Random()
     ts = now or datetime.now().isoformat(timespec="seconds")
-    career = conn.execute("SELECT fanbase FROM careers WHERE id = ?", (career_id,)).fetchone()
+    career = conn.execute("SELECT fanbase, region, bootcamp_region, bootcamp_weeks_remaining FROM careers WHERE id = ?", (career_id,)).fetchone()
     cp = conn.execute("SELECT yt_subs, twitch_followers, channel_name FROM creator_profiles WHERE career_id = ?", (career_id,)).fetchone()
     fame = int(career["fanbase"] or 0) + (int(cp["yt_subs"] or 0) + int(cp["twitch_followers"] or 0) if cp else 0)
     if fame < 1200:
         return False
+
+    from app.engine.season import _effective_user_region, effective_player_region
+    active_reg = _effective_user_region(career)
 
     # Never flood inbox: at most 1 pending fan_friend_request at a time
     pending = conn.execute(
@@ -864,10 +867,13 @@ def maybe_trigger_ranked_fan_friend_request(
         if already_f:
             continue
         p = conn.execute(
-            "SELECT id, name, region, overall, main_legend, elo_1v1 FROM players WHERE id = ? AND is_user = 0",
+            "SELECT id, name, region, bootcamp_region, bootcamp_weeks_remaining, overall, main_legend, elo_1v1 FROM players WHERE id = ? AND is_user = 0",
             (pid,),
         ).fetchone()
         if not p:
+            continue
+        # Strictly same-server Ranked fans ONLY (never cross-region friend requests from Ranked!)
+        if effective_player_region(p) != active_reg:
             continue
         ch_ref = cp["channel_name"] if (cp and cp["channel_name"]) else "seu canal"
         payload = {"player_id": int(p["id"]), "player_name": p["name"], "region": p["region"], "overall": int(p["overall"])}
