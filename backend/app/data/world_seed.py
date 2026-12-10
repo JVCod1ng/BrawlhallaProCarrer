@@ -491,6 +491,11 @@ def create_new_career(
         UPDATE players
         SET elo_2v2_individual = CASE WHEN elo_2v2 > 0 AND elo_2v2 != 1700 THEN elo_2v2 ELSE MAX(1150, MIN(3100, elo_1v1 - 25)) END,
             peak_elo_2v2_individual = CASE WHEN peak_elo_2v2 > 0 AND peak_elo_2v2 != 1700 THEN peak_elo_2v2 ELSE MAX(1150, MIN(3100, peak_elo_1v1 - 25)) END,
+            peak_overall = CASE
+                WHEN is_retired_legend = 1 THEN MAX(COALESCE(peak_overall, 0), overall, potential, 95)
+                ELSE MAX(COALESCE(peak_overall, 0), overall)
+            END,
+            is_retired = CASE WHEN is_retired_legend = 1 THEN 1 ELSE COALESCE(is_retired, 0) END,
             elo_3v3 = CASE
                 WHEN is_user = 1 THEN 1500
                 ELSE MAX(1150, MIN(2360, CAST(ROUND(1040 + overall * 13.4) AS INTEGER)))

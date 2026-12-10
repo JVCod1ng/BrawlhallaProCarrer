@@ -135,6 +135,8 @@ MIGRATIONS = [
     ("organizations", "is_super_org", "ALTER TABLE organizations ADD COLUMN is_super_org INTEGER NOT NULL DEFAULT 0"),
     ("organizations", "is_defunct", "ALTER TABLE organizations ADD COLUMN is_defunct INTEGER NOT NULL DEFAULT 0"),
     ("careers", "last_org_economy_date", "ALTER TABLE careers ADD COLUMN last_org_economy_date TEXT DEFAULT NULL"),
+    ("players", "is_retired", "ALTER TABLE players ADD COLUMN is_retired INTEGER NOT NULL DEFAULT 0"),
+    ("players", "peak_overall", "ALTER TABLE players ADD COLUMN peak_overall INTEGER NOT NULL DEFAULT 0"),
 ]
 
 
@@ -1021,6 +1023,85 @@ def _run_migrations(conn: sqlite3.Connection) -> None:
         for hcid in healed_cids:
             recalculate_world_pr(conn, hcid)
 
+        # Self-healing #19 (v0.17.3):
+        # 19a) Backfill `peak_overall` & `is_retired` retrocompatibly on every save.
+        conn.execute("UPDATE players SET peak_overall = MAX(COALESCE(peak_overall, 0), overall)")
+        conn.execute("UPDATE players SET is_retired = 1 WHERE is_retired_legend = 1 AND COALESCE(is_retired, 0) = 0")
+        orig_seed_names = ("kreutzburg", "kylar alice", "tiger", "maltimum", "eggsoup", "ldz")
+        ph_orig = ",".join("?" for _ in orig_seed_names)
+        conn.execute(
+            f"""
+            UPDATE players
+            SET peak_overall = MAX(COALESCE(peak_overall, 0), potential, 95)
+            WHERE is_retired_legend = 1 AND LOWER(name) IN ({ph_orig})
+            """,
+            orig_seed_names,
+        )
+
+        # 19b) Only seeded Originals or retired pros who reached 95+ OVR belong in Legends / The Originals!
+        #      Demote any non-95+ retired NPC from earlier saves out of Legends cleanly while keeping them retired.
+        demoted = conn.execute(
+            f"""
+            SELECT id FROM players
+            WHERE is_user = 0 AND is_retired_legend = 1
+              AND LOWER(name) NOT IN ({ph_orig})
+              AND MAX(COALESCE(peak_overall, 0), overall) < 95
+            """,
+            orig_seed_names,
+        ).fetchall()
+        if demoted:
+            dem_ids = [int(r["id"]) for r in demoted]
+            ph_dem = ",".join("?" for _ in dem_ids)
+            conn.execute(
+                f"""
+                UPDATE players
+                SET is_retired = 1,
+                    is_retired_legend = 0,
+                    organization_id = CASE
+                        WHEN organization_id IN (SELECT id FROM organizations WHERE is_originals = 1) THEN NULL
+                        ELSE organization_id
+                    END
+                WHERE id IN ({ph_dem})
+                """,
+                dem_ids,
+            )
+            conn.execute(
+                f"DELETE FROM career_hall_of_fame WHERE category = 'retirement' AND player_id IN ({ph_dem})",
+                dem_ids,
+            )
+
+        # 19c) Repair any legacy inverted Top-20 HLTV ceremonies (e.g. rating 1.20 ranked above 1.23) strictly by rating_score DESC!
+        award_splits = conn.execute(
+            "SELECT DISTINCT career_id, split_key FROM season_awards WHERE award_type = 'top20'"
+        ).fetchall()
+        for sp in award_splits:
+            aw_rows = conn.execute(
+                """
+                SELECT id, rank_num, rating_score, titles_won, peak_elo_1v1
+                FROM season_awards
+                WHERE career_id = ? AND split_key = ? AND award_type = 'top20'
+                ORDER BY rank_num ASC
+                """,
+                (sp["career_id"], sp["split_key"]),
+            ).fetchall()
+            if len(aw_rows) >= 2:
+                ratings_seq = [round(float(r["rating_score"] or 0.0), 2) for r in aw_rows]
+                if any(ratings_seq[i] < ratings_seq[i + 1] for i in range(len(ratings_seq) - 1)):
+                    reordered = sorted(
+                        aw_rows,
+                        key=lambda r: (
+                            round(float(r["rating_score"] or 0.0), 2),
+                            int(r["titles_won"] or 0),
+                            int(r["peak_elo_1v1"] or 0),
+                            -int(r["rank_num"] or 99),
+                        ),
+                        reverse=True,
+                    )
+                    conn.executemany(
+                        "UPDATE season_awards SET rank_num = ? WHERE id = ?",
+                        [(idx, r["id"]) for idx, r in enumerate(reordered, start=1)],
+                    )
+
 
 def init_db(db_path: Optional[Path] = None) -> None:
     target = Path(db_path) if db_path is not None else DB_PATH
@@ -1057,6 +1138,8 @@ def init_db(db_path: Optional[Path] = None) -> None:
                 or "main_legend_xp" not in p_cols
                 or "top_legends_json" not in p_cols
                 or "lan_factor" not in p_cols
+                or "peak_overall" not in p_cols
+                or "is_retired" not in p_cols
                 or not has_char_rel
                 or not has_player_skins
                 or not has_season_awards

@@ -68,7 +68,7 @@ def _player_power_1v1(
     )
     form_mod = (p["form"] - 75) * 0.09
     energy_mod = (energy - 70) * 0.06 if p["is_user"] else 0.0
-    elo_anchor = (p["elo_1v1"] - 1700) * 0.004
+    elo_anchor = (min(2950, int(p["elo_1v1"] or 1700)) - 1700) * 0.0032
     return base + form_mod + energy_mod + elo_anchor + leg_bonus + _phase_and_lan_modifier(p, is_lan_stage)
 
 
@@ -86,7 +86,7 @@ def _duo_power_2v2(
         e_mod = (user_energy - 70) * 0.05 if p["is_user"] else 0.0
         p_keys = p.keys() if hasattr(p, "keys") else []
         ind_e = int(p["elo_2v2_individual"]) if ("elo_2v2_individual" in p_keys and p["elo_2v2_individual"]) else int(p["elo_1v1"] or 1700)
-        elo_anchor = (ind_e - 1700) * 0.004
+        elo_anchor = (min(2950, ind_e) - 1700) * 0.0032
         return (
             p["overall"] * 0.42
             + p["teamplay"] * 0.20

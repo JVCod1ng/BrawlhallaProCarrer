@@ -535,13 +535,14 @@ export function RankingsPage({
         {tab !== "2v2" && tab !== "3v3" && tab !== "orgs" && tab !== "mastery" && (
           <button
             onClick={() => setRetiredOnly((v) => !v)}
+            title="The Originals e aposentados que atingiram 95+ OVR na carreira"
             className={`inline-flex items-center gap-1.5 rounded-lg border-2 px-3 py-2 text-xs uppercase cursor-pointer ${
               retiredOnly
                 ? "border-[#ffd700] bg-[#3b2f0b] text-[#ffd700]"
                 : "border-[#2a4561] bg-[#0e1a26] text-[#b4c8db]"
             }`}
           >
-            <Crown className="w-3.5 h-3.5 text-[#ffd700]" /> The Originals
+            <Crown className="w-3.5 h-3.5 text-[#ffd700]" /> Legends (95+ OVR)
           </button>
         )}
         </>
@@ -698,7 +699,7 @@ export function RankingsPage({
                     {/* Legends Wall */}
                     <div className="rounded-xl border border-[#8f6c18]/70 bg-[#141720] p-4 space-y-3">
                       <div className="text-xs font-bold uppercase text-[#ffd700] flex items-center gap-1.5">
-                        <Crown className="w-4 h-4" /> Mural das Lendas ({hallData.legends_wall?.length || 0})
+                        <Crown className="w-4 h-4" /> Mural das Lendas • 95+ OVR ({hallData.legends_wall?.length || 0})
                       </div>
                       <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
                         {(hallData.legends_wall || []).map((lg: any) => (

@@ -1087,7 +1087,7 @@ def _seed_3v3_entries(
                 solos = conn.execute(
                     """
                     SELECT id, name, elo_1v1, pr_score_1v1 FROM players
-                    WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND region = ?
+                    WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND COALESCE(is_retired, 0) = 0 AND region = ?
                     ORDER BY pr_score_1v1 DESC, overall DESC, elo_1v1 DESC
                     LIMIT ?
                     """,

@@ -23,11 +23,15 @@ def gradual_base_gain_loss(elo: float) -> tuple[float, float]:
         return 26.0, 18.0
     if elo < 2300:
         return 24.0, 22.0
-    if elo < 2600:
-        return 22.0, 24.0
-    if elo < 2850:
-        return 18.0, 28.0
-    return 14.0, 32.0
+    if elo < 2550:
+        return 20.0, 26.0
+    if elo < 2750:
+        return 15.0, 30.0
+    if elo < 2900:
+        return 10.0, 35.0
+    if elo < 3000:
+        return 6.0, 40.0
+    return 3.0, 46.0
 
 
 def compute_elo_delta(
@@ -41,8 +45,24 @@ def compute_elo_delta(
     _, base_loss = gradual_base_gain_loss(rating_loser)
     tier_scale = k_factor / 26.0
 
-    gain = max(3, min(48, round(base_gain * tier_scale * (1.0 - exp_w) * dominance_bonus)))
-    loss = -max(3, min(44, round(base_loss * tier_scale * (1.0 - exp_w) * dominance_bonus)))
+    # Authentic Brawlhalla high-ELO dampening:
+    # No free +3 win floor above 2500 — beating lower-ELO rivals yields +1..+2 while losses hurt brutally!
+    min_gain = 3 if rating_winner < 2200 else (2 if rating_winner < 2500 else 1)
+    min_loss = 3 if rating_loser < 2200 else (5 if rating_loser < 2600 else 8)
+
+    raw_gain = round(base_gain * tier_scale * (1.0 - exp_w) * dominance_bonus)
+    raw_loss = round(base_loss * tier_scale * (1.0 - exp_w) * dominance_bonus)
+
+    diff = rating_winner - rating_loser
+    if rating_winner >= 3000 and diff >= -20:
+        raw_gain = min(raw_gain, 1)
+    elif rating_winner >= 2920 and diff >= 60:
+        raw_gain = min(raw_gain, 1)
+    elif rating_winner >= 2850 and diff >= 140:
+        raw_gain = min(raw_gain, 2)
+
+    gain = max(min_gain, min(48, raw_gain))
+    loss = -max(min_loss, min(46, raw_loss))
     return gain, loss
 
 
@@ -136,21 +156,32 @@ def apply_series_elo(
     k = k_factor_for_tier(tier)
 
     if winner_side == 1:
-        gain, loss = compute_elo_delta(avg1, avg2, k, dominance)
+        avg_w, avg_l = avg1, avg2
         winners, losers = side1, side2
         win_games, lose_games = max(1, int(score1)), max(0, int(score2))
     else:
-        gain, loss = compute_elo_delta(avg2, avg1, k, dominance)
+        avg_w, avg_l = avg2, avg1
         winners, losers = side2, side1
         win_games, lose_games = max(1, int(score2)), max(0, int(score1))
 
+    # Tournament sets shouldn't dump huge Ranked ELO bonuses onto already-2450+ players
+    k_eff_w = min(k, 22.0) if (not is_ranked and avg_w >= 2450) else k
+    dom_eff_w = 1.0 if avg_w >= 2650 else dominance
+    gain, _ = compute_elo_delta(avg_w, avg_l, k_eff_w, dom_eff_w)
+    _, loss = compute_elo_delta(avg_w, avg_l, k, dominance)
+
+    is_ranked_rematch = False
     if is_ranked_md3_sweep:
         gain = gain * 2
     elif is_ranked:
-        # Reward winning a Ranked Rematch (+35% ELO clutch bonus!)
+        # Reward winning a Ranked Rematch (+35% ELO clutch bonus, bounded at high ELO!)
         s_rem = conn.execute("SELECT is_rematch FROM series WHERE id = ?", (series_id,)).fetchone()
         if s_rem and s_rem["is_rematch"]:
-            gain = round(gain * 1.35)
+            is_ranked_rematch = True
+            if avg_w < 2750:
+                gain = round(gain * 1.35)
+            elif gain >= 2:
+                gain = gain + 1
 
     # In Ranked (Bo1 or MD3), every game played counts toward wins/losses & MD10!
     # In Tournaments (Camps), each set counts as 1 set win/loss.
@@ -177,172 +208,14 @@ def apply_series_elo(
     md10_1v1_games_out: Optional[int] = None
     post_match_2v2_ind: list[dict] = []
 
-    for row in winners:
-        if mode == "2v2":
-            old_ind = int(row["elo_2v2_ind"])
-            new_ind = max(850, old_ind + gain)
-            new_ind_peak = max(int(row["peak_2v2_ind"]), new_ind)
-            conn.execute(
-                """
-                UPDATE players
-                SET elo_2v2_individual = ?, peak_elo_2v2_individual = ?,
-                    wins_2v2 = wins_2v2 + ?, losses_2v2 = losses_2v2 + ?,
-                    form = MIN(99, form + 2)
-                WHERE id = ?
-                """,
-                (new_ind, new_ind_peak, w_add_wins, w_add_losses, row["id"]),
-            )
-            post_match_2v2_ind.append(
-                {
-                    "player_id": row["id"],
-                    "name": row["name"],
-                    "side": winner_side,
-                    "is_user": bool(row["is_user"]),
-                    "elo_before": old_ind,
-                    "elo_after": new_ind,
-                    "delta": new_ind - old_ind,
-                }
-            )
-            if row["is_user"]:
-                user_won = True
-        elif mode == "3v3":
-            old_3 = int(row["elo"])
-            new_3 = max(850, old_3 + gain)
-            new_3_peak = max(int(row["peak_elo"] or 0), new_3)
-            conn.execute(
-                """
-                UPDATE players
-                SET elo_3v3 = ?, peak_elo_3v3 = ?,
-                    wins_3v3 = wins_3v3 + ?, losses_3v3 = losses_3v3 + ?,
-                    form = MIN(99, form + 2)
-                WHERE id = ?
-                """,
-                (new_3, new_3_peak, w_add_wins, w_add_losses, row["id"]),
-            )
-            if row["is_user"]:
-                user_won = True
-        else:
-            old_elo = int(row["elo"])
-            step_gain = round(gain * 1.75) if (row["is_user"] and user_in_1v1_md10) else gain
-            new_elo = max(800, old_elo + step_gain)
-            # Peak ELO stays 0 during 1v1 MD10, revealing on MD10 completion!
-            if row["is_user"] and user_in_1v1_md10:
-                new_m1 = min(10, int(career_row["md10_1v1_games"] or 0) + total_games_played)
-                done_m1 = new_m1 >= 10
-                new_peak = new_elo if done_m1 else 0
-            else:
-                new_peak = max(int(row["peak_elo"] or 0), new_elo)
-            conn.execute(
-                f"""
-                UPDATE players
-                SET {elo_col} = ?, {peak_col} = ?,
-                    {win_col} = {win_col} + ?, {loss_col} = {loss_col} + ?,
-                    form = MIN(99, form + 2)
-                WHERE id = ?
-                """,
-                (new_elo, new_peak, w_add_wins, w_add_losses, row["id"]),
-            )
-            if row["is_user"]:
-                user_delta = new_elo - old_elo
-                user_won = True
-                conn.execute(
-                    """
-                    INSERT INTO elo_history (career_id, player_id, mode, season, week, event_date, elo_before, elo_after, series_id, recorded_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (career_id, row["id"], mode, season, week, ev_date, old_elo, new_elo, series_id, now),
-                )
-                if user_in_1v1_md10:
-                    conn.execute(
-                        "UPDATE careers SET md10_1v1_games = ?, md10_1v1_completed = ? WHERE id = ?",
-                        (new_m1, int(done_m1), career_id),
-                    )
-                    md10_1v1_games_out = new_m1
-                    md10_1v1_just_completed = done_m1
-
     loser_side = 2 if winner_side == 1 else 1
-    for row in losers:
-        if mode == "2v2":
-            old_ind = int(row["elo_2v2_ind"])
-            new_ind = max(850, old_ind + loss)
-            conn.execute(
-                """
-                UPDATE players
-                SET elo_2v2_individual = ?,
-                    wins_2v2 = wins_2v2 + ?, losses_2v2 = losses_2v2 + ?,
-                    form = MAX(40, form - 2)
-                WHERE id = ?
-                """,
-                (new_ind, l_add_wins, l_add_losses, row["id"]),
-            )
-            post_match_2v2_ind.append(
-                {
-                    "player_id": row["id"],
-                    "name": row["name"],
-                    "side": loser_side,
-                    "is_user": bool(row["is_user"]),
-                    "elo_before": old_ind,
-                    "elo_after": new_ind,
-                    "delta": new_ind - old_ind,
-                }
-            )
-        elif mode == "3v3":
-            old_3 = int(row["elo"])
-            new_3 = max(850, old_3 + loss)
-            conn.execute(
-                """
-                UPDATE players
-                SET elo_3v3 = ?,
-                    wins_3v3 = wins_3v3 + ?, losses_3v3 = losses_3v3 + ?,
-                    form = MAX(40, form - 2)
-                WHERE id = ?
-                """,
-                (new_3, l_add_wins, l_add_losses, row["id"]),
-            )
-        else:
-            old_elo = int(row["elo"])
-            step_loss = max(-26, round(loss * 0.85)) if (row["is_user"] and user_in_1v1_md10) else loss
-            new_elo = max(800, old_elo + step_loss)
-            conn.execute(
-                f"""
-                UPDATE players
-                SET {elo_col} = ?,
-                    {win_col} = {win_col} + ?, {loss_col} = {loss_col} + ?,
-                    form = MAX(40, form - 2)
-                WHERE id = ?
-                """,
-                (new_elo, l_add_wins, l_add_losses, row["id"]),
-            )
-            if row["is_user"]:
-                user_delta = new_elo - old_elo
-                conn.execute(
-                    """
-                    INSERT INTO elo_history (career_id, player_id, mode, season, week, event_date, elo_before, elo_after, series_id, recorded_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (career_id, row["id"], mode, season, week, ev_date, old_elo, new_elo, series_id, now),
-                )
-                if user_in_1v1_md10:
-                    new_m1 = min(10, int(career_row["md10_1v1_games"] or 0) + total_games_played)
-                    done_m1 = new_m1 >= 10
-                    if done_m1:
-                        conn.execute("UPDATE players SET peak_elo_1v1 = ? WHERE id = ?", (new_elo, row["id"]))
-                    conn.execute(
-                        "UPDATE careers SET md10_1v1_games = ?, md10_1v1_completed = ? WHERE id = ?",
-                        (new_m1, int(done_m1), career_id),
-                    )
-                    md10_1v1_games_out = new_m1
-                    md10_1v1_just_completed = done_m1
 
-    # Update 2v2 Duos (SEPARATE Team ELO per pair with AUTHENTIC Team-vs-Opponent ELO catch-up math!)
+    # =========================================================================
+    # 2V2 MODE: Compute Team 2v2 ELO FIRST, then per-player Individual 2v2 ELO
+    # so Individual ELO reflects each player's own MMR AND punishes losses
+    # strictly harder than Team ELO (authentic Brawlhalla 2v2 mechanics!).
+    # =========================================================================
     if mode == "2v2":
-        if post_match_2v2_ind:
-            post_match_2v2_ind.sort(key=lambda x: (x["side"], 0 if x["is_user"] else 1))
-            conn.execute(
-                "UPDATE series SET post_match_2v2_ind_json = ? WHERE id = ?",
-                (json.dumps(post_match_2v2_ind, ensure_ascii=False), series_id),
-            )
-
         def _fetch_duo_for_side(s_rows):
             if len(s_rows) != 2:
                 return None
@@ -362,9 +235,12 @@ def apply_series_elo(
         w_avg_ind = sum(r["elo_2v2_ind"] for r in winners) / max(1, len(winners))
         l_avg_ind = sum(r["elo_2v2_ind"] for r in losers) / max(1, len(losers))
 
-        for side_rows, duo, opp_duo, opp_avg_ind, won, add_w, add_l in (
-            (winners, w_duo, l_duo, l_avg_ind, True, w_add_wins, w_add_losses),
-            (losers, l_duo, w_duo, w_avg_ind, False, l_add_wins, l_add_losses),
+        team_delta_by_side: dict[int, int] = {}
+        team_old_elo_by_side: dict[int, int] = {}
+
+        for side_num, side_rows, duo, opp_duo, opp_avg_ind, won, add_w, add_l in (
+            (winner_side, winners, w_duo, l_duo, l_avg_ind, True, w_add_wins, w_add_losses),
+            (loser_side, losers, l_duo, w_duo, w_avg_ind, False, l_add_wins, l_add_losses),
         ):
             if len(side_rows) == 2 and duo:
                 a, b = side_rows[0]["id"], side_rows[1]["id"]
@@ -391,45 +267,54 @@ def apply_series_elo(
                         )
 
                 old_duo_elo = int(duo["elo_2v2"])
-                # Authentic Brawlhalla 2v2 Team ELO math (v0.17.0):
-                # - Low-ELO teams (<2050) retain strong catch-up vs high-ELO opponents!
-                # - High-ELO teams (>=2350) mirror 1v1 precision (no free +4 floor, no max-ELO inflation, harsher high-ELO losses)
-                #   so 3000-3200 ELO isn't trivially farmable in 2v2!
+                team_old_elo_by_side[side_num] = old_duo_elo
                 opp_duo_e = int(opp_duo["elo_2v2"]) if opp_duo else 1500
                 if old_duo_elo < 2350:
                     opp_team_ref = max(opp_duo_e, round(opp_avg_ind))
                 else:
                     opp_team_ref = round((opp_duo_e + opp_avg_ind) / 2.0)
 
-                if old_duo_elo < 2050:
-                    k_team = k * 1.35
-                elif old_duo_elo < 2350:
-                    k_team = k * 1.05
-                elif old_duo_elo < 2650:
-                    k_team = k * 0.85
-                else:
-                    k_team = k * 0.68
-
                 if won:
-                    t_gain, _ = compute_elo_delta(old_duo_elo, opp_team_ref, k_team, dominance)
+                    if old_duo_elo < 2050:
+                        k_team_w = k * 1.35
+                    elif old_duo_elo < 2350:
+                        k_team_w = min(k, 26.0) * 1.05
+                    elif old_duo_elo < 2650:
+                        k_team_w = min(k, 23.0) * 0.90
+                    else:
+                        k_team_w = min(k, 20.0) * 0.80
+
+                    dom_t = 1.0 if old_duo_elo >= 2650 else dominance
+                    t_gain, _ = compute_elo_delta(old_duo_elo, opp_team_ref, k_team_w, dom_t)
                     elo_gap = opp_team_ref - old_duo_elo
                     if old_duo_elo < 2150 and elo_gap >= 300:
                         t_gain = round(t_gain + min(26, elo_gap / 32.0))
                     if is_ranked_md3_sweep:
-                        t_gain = t_gain * 2
-                    if old_duo_elo >= 2900 and opp_team_ref <= old_duo_elo:
-                        t_gain = min(t_gain, 5)
+                        t_gain = (t_gain * 2) if old_duo_elo < 2600 else min(t_gain * 2, t_gain + 2)
+                    elif is_ranked_rematch and old_duo_elo < 2700:
+                        t_gain = round(t_gain * 1.30)
+
+                    # High-ELO anti-inflation ceilings on Team 2v2 wins
+                    if old_duo_elo >= 2950 and opp_team_ref <= old_duo_elo + 20:
+                        t_gain = 1
+                    elif old_duo_elo >= 2850 and opp_team_ref <= old_duo_elo - 80:
+                        t_gain = min(t_gain, 2)
                     elif old_duo_elo >= 2700 and opp_team_ref <= old_duo_elo:
-                        t_gain = min(t_gain, 10)
-                    min_gain = 1 if old_duo_elo >= 2400 else 4
+                        t_gain = min(t_gain, 5)
+
+                    min_gain = 1 if old_duo_elo >= 2350 else 4
                     t_delta_base = max(min_gain, t_gain)
                 else:
-                    _, t_loss = compute_elo_delta(opp_team_ref, old_duo_elo, k_team, dominance)
+                    # NEVER shrink K on high-ELO Team losses (that previously capped losses at -18 and inflated 2v2 to 3300+!)
+                    k_team_l = (k * 1.15) if old_duo_elo < 2050 else max(k, 25.0)
+                    _, t_loss = compute_elo_delta(opp_team_ref, old_duo_elo, k_team_l, dominance)
                     elo_gap = opp_team_ref - old_duo_elo
                     if old_duo_elo < 2150 and elo_gap >= 350:
                         t_loss = max(-6, round(t_loss * 0.45))
-                    elif old_duo_elo >= 2500:
-                        t_loss = min(t_loss, -14)
+                    elif old_duo_elo >= 2800:
+                        t_loss = min(t_loss, -24)
+                    elif old_duo_elo >= 2550:
+                        t_loss = min(t_loss, -18)
                     t_delta_base = min(-2, t_loss)
 
                 in_md10 = is_user_duo and not duo["md10_completed"]
@@ -443,6 +328,7 @@ def apply_series_elo(
                     new_md10 = int(duo["md10_games"] or 0)
                     done_now = bool(duo["md10_completed"])
 
+                team_delta_by_side[side_num] = duo_delta
                 new_duo_elo = max(850, old_duo_elo + duo_delta)
                 if is_user_duo and in_md10:
                     new_duo_peak = new_duo_elo if done_now else 0
@@ -469,6 +355,8 @@ def apply_series_elo(
 
                 if is_user_duo:
                     user_delta = duo_delta
+                    if won:
+                        user_won = True
                     md10_games_out = new_md10
                     uid = next(r["id"] for r in side_rows if r["is_user"])
                     conn.execute(
@@ -486,6 +374,203 @@ def apply_series_elo(
                             "UPDATE players SET elo_2v2 = ?, peak_elo_2v2 = MAX(COALESCE(peak_elo_2v2, 0), ?) WHERE id = ?",
                             (new_duo_elo, new_duo_elo, uid),
                         )
+
+        # Now update EACH player's Individual 2v2 ELO separately (harsher loss punishment than Team ELO!)
+        w_team_old = team_old_elo_by_side.get(winner_side)
+        l_team_old = team_old_elo_by_side.get(loser_side)
+        l_team_delta = team_delta_by_side.get(loser_side)
+
+        for row in winners:
+            old_ind = int(row["elo_2v2_ind"])
+            k_ind_w = min(k, 19.0) if old_ind >= 2350 else min(k, 23.0)
+            dom_ind_w = 1.0 if old_ind >= 2500 else dominance
+            ind_gain, _ = compute_elo_delta(old_ind, l_avg_ind, k_ind_w, dom_ind_w)
+            if is_ranked_md3_sweep:
+                ind_gain = (ind_gain * 2) if old_ind < 2500 else min(ind_gain * 2, ind_gain + 2)
+            elif is_ranked_rematch and old_ind < 2650:
+                ind_gain = round(ind_gain * 1.25)
+            # Carrying a lower-ELO team barely bumps an already-high Individual 2v2 ELO
+            if w_team_old is not None and old_ind >= w_team_old + 150 and old_ind >= 2200:
+                ind_gain = max(1, round(ind_gain * 0.60))
+            if old_ind >= 2950 and old_ind >= l_avg_ind - 20:
+                ind_gain = 1
+            elif old_ind >= 2800 and old_ind - l_avg_ind >= 80:
+                ind_gain = min(ind_gain, 2)
+            elif old_ind >= 2650 and old_ind >= l_avg_ind:
+                ind_gain = min(ind_gain, 4)
+            ind_gain = max(1, ind_gain)
+
+            new_ind = max(850, old_ind + ind_gain)
+            new_ind_peak = max(int(row["peak_2v2_ind"]), new_ind)
+            conn.execute(
+                """
+                UPDATE players
+                SET elo_2v2_individual = ?, peak_elo_2v2_individual = ?,
+                    wins_2v2 = wins_2v2 + ?, losses_2v2 = losses_2v2 + ?,
+                    form = MIN(99, form + 2)
+                WHERE id = ?
+                """,
+                (new_ind, new_ind_peak, w_add_wins, w_add_losses, row["id"]),
+            )
+            post_match_2v2_ind.append(
+                {
+                    "player_id": row["id"],
+                    "name": row["name"],
+                    "side": winner_side,
+                    "is_user": bool(row["is_user"]),
+                    "elo_before": old_ind,
+                    "elo_after": new_ind,
+                    "delta": new_ind - old_ind,
+                }
+            )
+            if row["is_user"]:
+                user_won = True
+
+        for row in losers:
+            old_ind = int(row["elo_2v2_ind"])
+            _, raw_ind_loss = compute_elo_delta(w_avg_ind, old_ind, max(k, 28.0), dominance)
+            # Authentic Brawlhalla rule: Individual 2v2 ELO punishes defeats STRICTLY harder than Team 2v2 ELO!
+            ind_loss = round(raw_ind_loss * 1.25)
+            if l_team_delta is not None and l_team_delta < 0 and old_ind >= 1500:
+                ind_loss = min(ind_loss, round(l_team_delta * 1.25) - 2)
+            if l_team_old is not None and old_ind >= l_team_old + 150 and old_ind >= 2100:
+                ind_loss = ind_loss - 4
+            ind_loss = max(-48, min(-4, ind_loss))
+
+            new_ind = max(850, old_ind + ind_loss)
+            conn.execute(
+                """
+                UPDATE players
+                SET elo_2v2_individual = ?,
+                    wins_2v2 = wins_2v2 + ?, losses_2v2 = losses_2v2 + ?,
+                    form = MAX(40, form - 2)
+                WHERE id = ?
+                """,
+                (new_ind, l_add_wins, l_add_losses, row["id"]),
+            )
+            post_match_2v2_ind.append(
+                {
+                    "player_id": row["id"],
+                    "name": row["name"],
+                    "side": loser_side,
+                    "is_user": bool(row["is_user"]),
+                    "elo_before": old_ind,
+                    "elo_after": new_ind,
+                    "delta": new_ind - old_ind,
+                }
+            )
+
+        if post_match_2v2_ind:
+            post_match_2v2_ind.sort(key=lambda x: (x["side"], 0 if x["is_user"] else 1))
+            conn.execute(
+                "UPDATE series SET post_match_2v2_ind_json = ? WHERE id = ?",
+                (json.dumps(post_match_2v2_ind, ensure_ascii=False), series_id),
+            )
+    else:
+        for row in winners:
+            if mode == "3v3":
+                old_3 = int(row["elo"])
+                new_3 = max(850, old_3 + gain)
+                new_3_peak = max(int(row["peak_elo"] or 0), new_3)
+                conn.execute(
+                    """
+                    UPDATE players
+                    SET elo_3v3 = ?, peak_elo_3v3 = ?,
+                        wins_3v3 = wins_3v3 + ?, losses_3v3 = losses_3v3 + ?,
+                        form = MIN(99, form + 2)
+                    WHERE id = ?
+                    """,
+                    (new_3, new_3_peak, w_add_wins, w_add_losses, row["id"]),
+                )
+                if row["is_user"]:
+                    user_won = True
+            else:
+                old_elo = int(row["elo"])
+                step_gain = round(gain * 1.75) if (row["is_user"] and user_in_1v1_md10) else gain
+                new_elo = max(800, old_elo + step_gain)
+                # Peak ELO stays 0 during 1v1 MD10, revealing on MD10 completion!
+                if row["is_user"] and user_in_1v1_md10:
+                    new_m1 = min(10, int(career_row["md10_1v1_games"] or 0) + total_games_played)
+                    done_m1 = new_m1 >= 10
+                    new_peak = new_elo if done_m1 else 0
+                else:
+                    new_peak = max(int(row["peak_elo"] or 0), new_elo)
+                conn.execute(
+                    f"""
+                    UPDATE players
+                    SET {elo_col} = ?, {peak_col} = ?,
+                        {win_col} = {win_col} + ?, {loss_col} = {loss_col} + ?,
+                        form = MIN(99, form + 2)
+                    WHERE id = ?
+                    """,
+                    (new_elo, new_peak, w_add_wins, w_add_losses, row["id"]),
+                )
+                if row["is_user"]:
+                    user_delta = new_elo - old_elo
+                    user_won = True
+                    conn.execute(
+                        """
+                        INSERT INTO elo_history (career_id, player_id, mode, season, week, event_date, elo_before, elo_after, series_id, recorded_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (career_id, row["id"], mode, season, week, ev_date, old_elo, new_elo, series_id, now),
+                    )
+                    if user_in_1v1_md10:
+                        conn.execute(
+                            "UPDATE careers SET md10_1v1_games = ?, md10_1v1_completed = ? WHERE id = ?",
+                            (new_m1, int(done_m1), career_id),
+                        )
+                        md10_1v1_games_out = new_m1
+                        md10_1v1_just_completed = done_m1
+
+        for row in losers:
+            if mode == "3v3":
+                old_3 = int(row["elo"])
+                new_3 = max(850, old_3 + loss)
+                conn.execute(
+                    """
+                    UPDATE players
+                    SET elo_3v3 = ?,
+                        wins_3v3 = wins_3v3 + ?, losses_3v3 = losses_3v3 + ?,
+                        form = MAX(40, form - 2)
+                    WHERE id = ?
+                    """,
+                    (new_3, l_add_wins, l_add_losses, row["id"]),
+                )
+            else:
+                old_elo = int(row["elo"])
+                step_loss = max(-26, round(loss * 0.85)) if (row["is_user"] and user_in_1v1_md10) else loss
+                new_elo = max(800, old_elo + step_loss)
+                conn.execute(
+                    f"""
+                    UPDATE players
+                    SET {elo_col} = ?,
+                        {win_col} = {win_col} + ?, {loss_col} = {loss_col} + ?,
+                        form = MAX(40, form - 2)
+                    WHERE id = ?
+                    """,
+                    (new_elo, l_add_wins, l_add_losses, row["id"]),
+                )
+                if row["is_user"]:
+                    user_delta = new_elo - old_elo
+                    conn.execute(
+                        """
+                        INSERT INTO elo_history (career_id, player_id, mode, season, week, event_date, elo_before, elo_after, series_id, recorded_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (career_id, row["id"], mode, season, week, ev_date, old_elo, new_elo, series_id, now),
+                    )
+                    if user_in_1v1_md10:
+                        new_m1 = min(10, int(career_row["md10_1v1_games"] or 0) + total_games_played)
+                        done_m1 = new_m1 >= 10
+                        if done_m1:
+                            conn.execute("UPDATE players SET peak_elo_1v1 = ? WHERE id = ?", (new_elo, row["id"]))
+                        conn.execute(
+                            "UPDATE careers SET md10_1v1_games = ?, md10_1v1_completed = ? WHERE id = ?",
+                            (new_m1, int(done_m1), career_id),
+                        )
+                        md10_1v1_games_out = new_m1
+                        md10_1v1_just_completed = done_m1
 
     # Update 3v3 Trios (SEPARATE Team ELO per 3-player squad with catch-up math & MD10!)
     if mode == "3v3":
@@ -633,7 +718,10 @@ def recalculate_player_overall(conn: sqlite3.Connection, player_id: int) -> int:
         + row["teamplay"] * 0.14
     )
     new_ovr = max(50, min(row["potential"], round(weighted)))
-    conn.execute("UPDATE players SET overall = ? WHERE id = ?", (new_ovr, player_id))
+    conn.execute(
+        "UPDATE players SET overall = ?, peak_overall = MAX(COALESCE(peak_overall, 0), ?) WHERE id = ?",
+        (new_ovr, new_ovr, player_id),
+    )
     if row["is_user"]:
         from app.engine.relationships import sync_zattana_secret_potential
         sync_zattana_secret_potential(conn, row["career_id"])

@@ -3886,6 +3886,214 @@ def test_discord_rich_presence_endpoints(isolated_db):
     assert "github" not in str(st_json).lower()
 
 
+def test_v173_elo_calibration_hltv_rating_and_legends_95_ovr(isolated_db):
+    """Verifies all v0.17.3 fixes:
+    1) High-ELO 1v1 & 2v2 anti-inflation (no free +3 floor at 2900+, no 3150/3300/3500 runaway!)
+    2) Individual 2v2 ELO calculated per-player with STRICTLY harsher loss punishment than Team 2v2 ELO!
+    3) Real absolute HLTV Rating (not pinned to 1.57/1.50!) AND strictly monotonic non-increasing Top 20 order!
+    4) Retirement to Legends / The Originals STRICTLY gated to players who reached 95+ peak OVR!
+    5) Retrocompatible self-healing (#19b demotes <95 retired NPCs; #19c repairs inverted legacy Top 20 rows).
+    """
+    import random
+    from app.db import database as db_mod
+    from app.engine.awards import generate_semester_hltv_awards
+    from app.engine.elo import apply_series_elo, compute_elo_delta
+    from app.engine.longevity import run_split_regen_cycle
+
+    client = TestClient(fastapi_app)
+    r = client.post(
+        "/api/careers",
+        json={
+            "player_name": "EloHltvTester",
+            "region": "BRZ",
+            "main_legend": "Mirage",
+            "archetype": "Rushdown",
+            "starting_tier": "diamond",
+        },
+    )
+    assert r.status_code == 200
+    cid = r.json()["career_id"]
+    dash = client.get(f"/api/careers/{cid}/dashboard").json()
+    uid = dash["user"]["id"]
+    duo = dash["active_duo"]
+    assert duo is not None
+    partner_id = duo["partner"]["id"]
+
+    # --- 1. High-ELO 1v1 dampening (no +3 floor above 2900; harsh losses!) ---
+    g_2950, _ = compute_elo_delta(2950, 2650, k_factor=24.0, dominance_bonus=1.0)
+    _, l_2950 = compute_elo_delta(2650, 2950, k_factor=24.0, dominance_bonus=1.0)
+    assert g_2950 == 1, f"Expected +1 win at 2950 vs 2650, got +{g_2950}"
+    assert l_2950 <= -26, f"Expected harsh loss at 2950 vs 2650, got {l_2950}"
+
+    # 84% winrate over 800 high-ELO games MUST stay below 3030 (never 3150+!)
+    rng_mc = random.Random(123)
+    sim_e = 2400
+    sim_peak = 2400
+    for _ in range(800):
+        opp_e = rng_mc.randint(2550, 2820)
+        if rng_mc.random() < 0.84:
+            dg, _ = compute_elo_delta(sim_e, opp_e, 24.0, 1.0)
+            sim_e += dg
+        else:
+            _, dl = compute_elo_delta(opp_e, sim_e, 24.0, 1.0)
+            sim_e += dl
+        sim_peak = max(sim_peak, sim_e)
+    assert sim_peak < 3030, f"1v1 ELO inflated too high at 84% WR: peak={sim_peak}"
+
+    # --- 2. 2v2 Team ELO vs Individual 2v2 ELO (harsher defeat punishment on Individual ELO!) ---
+    with db_mod.get_conn() as conn:
+        opp_duo = conn.execute(
+            "SELECT * FROM duos WHERE career_id = ? AND is_active = 1 AND player1_id != ? AND player2_id != ? LIMIT 1",
+            (cid, uid, uid),
+        ).fetchone()
+        assert opp_duo is not None
+        conn.execute("UPDATE duos SET elo_2v2 = 2780, peak_elo_2v2 = 2780, md10_games = 10, md10_completed = 1 WHERE id = ?", (duo["id"],))
+        conn.execute("UPDATE players SET elo_2v2_individual = 2820, peak_elo_2v2_individual = 2820 WHERE id IN (?, ?)", (uid, partner_id))
+        conn.execute("UPDATE duos SET elo_2v2 = 2660 WHERE id = ?", (opp_duo["id"],))
+        conn.execute("UPDATE players SET elo_2v2_individual = 2660 WHERE id IN (?, ?)", (opp_duo["player1_id"], opp_duo["player2_id"]))
+
+        # 2a) High-ELO 2v2 win -> small realistic gain (NOT inflating to 3300/3500!)
+        sid_w = conn.execute(
+            """
+            INSERT INTO series (tournament_id, career_id, mode, bracket_section, round_num, match_order, round_label, best_of,
+                                p1_a_id, p1_b_id, p2_a_id, p2_b_id, status, involves_user)
+            VALUES (NULL, ?, '2v2', 'ranked', 1, 1, 'Ranked 2v2', 1, ?, ?, ?, ?, 'ready', 1)
+            """,
+            (cid, uid, partner_id, opp_duo["player1_id"], opp_duo["player2_id"]),
+        ).lastrowid
+        res_w = apply_series_elo(
+            conn, cid, sid_w, "2v2", 1, [uid, partner_id], [opp_duo["player1_id"], opp_duo["player2_id"]],
+            1, 0, "ranked", 1, 10, best_of=1,
+        )
+        u_ind_w = next(x for x in res_w["post_match_2v2_individual"] if x["is_user"])
+        assert 1 <= res_w["elo_delta_user"] <= 5
+        assert 1 <= u_ind_w["delta"] <= 4
+
+        # 2b) High-ELO 2v2 LOSS -> Individual 2v2 ELO MUST lose STRICTLY MORE than Team 2v2 ELO!
+        sid_l = conn.execute(
+            """
+            INSERT INTO series (tournament_id, career_id, mode, bracket_section, round_num, match_order, round_label, best_of,
+                                p1_a_id, p1_b_id, p2_a_id, p2_b_id, status, involves_user)
+            VALUES (NULL, ?, '2v2', 'ranked', 1, 2, 'Ranked 2v2', 1, ?, ?, ?, ?, 'ready', 1)
+            """,
+            (cid, uid, partner_id, opp_duo["player1_id"], opp_duo["player2_id"]),
+        ).lastrowid
+        res_l = apply_series_elo(
+            conn, cid, sid_l, "2v2", 2, [uid, partner_id], [opp_duo["player1_id"], opp_duo["player2_id"]],
+            0, 1, "ranked", 1, 10, best_of=1,
+        )
+        u_ind_l = next(x for x in res_l["post_match_2v2_individual"] if x["is_user"])
+        assert res_l["elo_delta_user"] <= -18, f"Expected heavy high-ELO 2v2 Team loss, got {res_l['elo_delta_user']}"
+        assert u_ind_l["delta"] < res_l["elo_delta_user"], (
+            f"Individual 2v2 loss ({u_ind_l['delta']}) MUST be strictly harsher than Team 2v2 loss ({res_l['elo_delta_user']})!"
+        )
+
+    # --- 3. Real Absolute HLTV Rating & STRICT Monotonic Ordering (NO fixed 1.57/1.50, NO 1.20 above 1.23!) ---
+    live_aw = client.get(f"/api/careers/{cid}/awards?split_key=live").json()
+    top20_live = live_aw["top20"]
+    assert len(top20_live) == 20
+    live_ratings = [x["rating_score"] for x in top20_live]
+    assert live_ratings == sorted(live_ratings, reverse=True), f"Live HLTV ratings out of order: {live_ratings}"
+    assert top20_live[0]["rating_score"] != 1.57, "Early-split #1 HLTV rating must NOT be hardcoded to 1.57!"
+
+    # Add a dominant BCX victory for user & verify #1 rating rises dynamically & stays strictly sorted!
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE players SET overall = 96, peak_overall = 96, elo_1v1 = 2900, peak_elo_1v1 = 2930, wins_1v1 = 160, losses_1v1 = 25 WHERE id = ?", (uid,))
+        t_cur = conn.execute(
+            """
+            INSERT INTO tournaments (career_id, season, week, event_date, name, tier, mode, format, region, prize_pool, points_pool, status)
+            VALUES (?, 1, 46, '2026-11-15', 'BCX World Championship 2026', 'bcx', '1v1', 'double_elimination', 'GLOBAL', 100000, 2000, 'completed')
+            """,
+            (cid,),
+        )
+        conn.execute(
+            "INSERT INTO tournament_entries (tournament_id, seed, player_id, entry_name, final_placement, prize_won, points_won) VALUES (?, 1, ?, 'EloHltvTester', 1, 50000, 2000)",
+            (t_cur.lastrowid, uid),
+        )
+        gen_aw = generate_semester_hltv_awards(conn, cid, "2026-bcx", "2026-11-18", 1, 47, "2026-11-18T12:00:00")
+        assert gen_aw["generated"] is True
+    bcx_aw = client.get(f"/api/careers/{cid}/awards?split_key=2026-bcx").json()
+    bcx_ratings = [x["rating_score"] for x in bcx_aw["top20"]]
+    assert bcx_ratings == sorted(bcx_ratings, reverse=True), f"Finalized HLTV ratings out of order: {bcx_ratings}"
+    assert bcx_aw["top20"][0]["rating_score"] > top20_live[0]["rating_score"]
+
+    # --- 4. Legends 95+ OVR Retirement Rule & Retrocompatible Self-Healing ---
+    with db_mod.get_conn() as conn:
+        # Clear any other aging BRZ vets so our two test subjects are the exact retirement candidates
+        conn.execute("UPDATE players SET age = 20 WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0", (cid,))
+        low_vet = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND region = 'BRZ' AND id != ? LIMIT 1",
+            (cid, partner_id),
+        ).fetchone()
+        star_vet = conn.execute(
+            "SELECT id, name FROM players WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND region = 'US-E' AND id NOT IN (?, ?) LIMIT 1",
+            (cid, partner_id, low_vet["id"]),
+        ).fetchone()
+        # low_vet peaked at 86 OVR (< 95) -> MUST retire normally (is_retired=1, is_retired_legend=0!)
+        conn.execute(
+            "UPDATE players SET age = 34, overall = 84, peak_overall = 86, organization_id = NULL WHERE id = ?",
+            (low_vet["id"],),
+        )
+        # star_vet peaked at 96 OVR (even though current OVR declined to 90!) -> MUST enter Legends (is_retired=1, is_retired_legend=1!)
+        conn.execute(
+            "UPDATE players SET age = 34, overall = 90, peak_overall = 96, organization_id = NULL WHERE id = ?",
+            (star_vet["id"],),
+        )
+        # Run split regen cycle deterministically until both retire
+        for sd in range(10):
+            run_split_regen_cycle(
+                conn, cid, split_key=f"2028-test-{sd}", is_full_season_reset=False,
+                iso_date="2028-06-16", season=3, week=25, rng=random.Random(sd),
+            )
+            lv_chk = conn.execute("SELECT is_retired, is_retired_legend, organization_id FROM players WHERE id = ?", (low_vet["id"],)).fetchone()
+            sv_chk = conn.execute("SELECT is_retired, is_retired_legend, organization_id FROM players WHERE id = ?", (star_vet["id"],)).fetchone()
+            if lv_chk["is_retired"] and sv_chk["is_retired"]:
+                break
+
+        assert lv_chk["is_retired"] == 1
+        assert lv_chk["is_retired_legend"] == 0, "Veteran with peak OVR 86 (< 95) MUST NOT enter Legends!"
+        assert lv_chk["organization_id"] is None
+
+        assert sv_chk["is_retired"] == 1
+        assert sv_chk["is_retired_legend"] == 1, "Veteran with peak OVR 96 (>= 95) MUST enter Legends!"
+
+    # Verify Rankings `retired_only=true` (Legends tab) and Hall of Fame `legends_wall` include star_vet and EXCLUDE low_vet!
+    rk_leg = client.get(f"/api/careers/{cid}/rankings", params={"retired_only": True, "page_size": 50}).json()
+    leg_ids = {p["id"] for p in rk_leg["players_1v1"]}
+    assert star_vet["id"] in leg_ids
+    assert low_vet["id"] not in leg_ids
+
+    hof = client.get(f"/api/careers/{cid}/hall-of-fame").json()
+    wall_ids = {p["id"] for p in hof["legends_wall"]}
+    assert star_vet["id"] in wall_ids
+    assert low_vet["id"] not in wall_ids
+
+    # Verify Self-Healing #19b (demotes non-95+ legacy retired_legend) & #19c (fixes inverted season_awards)
+    with db_mod.get_conn() as conn:
+        conn.execute("UPDATE players SET is_retired_legend = 1 WHERE id = ?", (low_vet["id"],))
+        # Deliberately invert rank 10 and rank 11 in `2026-bcx`
+        conn.execute(
+            "UPDATE season_awards SET rating_score = 1.20 WHERE career_id = ? AND split_key = '2026-bcx' AND award_type = 'top20' AND rank_num = 10",
+            (cid,),
+        )
+        conn.execute(
+            "UPDATE season_awards SET rating_score = 1.23 WHERE career_id = ? AND split_key = '2026-bcx' AND award_type = 'top20' AND rank_num = 11",
+            (cid,),
+        )
+        db_mod._run_migrations(conn)
+        lv_healed = conn.execute("SELECT is_retired, is_retired_legend FROM players WHERE id = ?", (low_vet["id"],)).fetchone()
+        assert lv_healed["is_retired"] == 1 and lv_healed["is_retired_legend"] == 0
+        fixed_aw = [
+            round(float(r["rating_score"]), 2)
+            for r in conn.execute(
+                "SELECT rating_score FROM season_awards WHERE career_id = ? AND split_key = '2026-bcx' AND award_type = 'top20' ORDER BY rank_num ASC",
+                (cid,),
+            ).fetchall()
+        ]
+        assert fixed_aw == sorted(fixed_aw, reverse=True)
+
+
+
 
 
 

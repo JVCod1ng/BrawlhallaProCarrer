@@ -781,7 +781,7 @@ def get_or_init_comp_mastery(
         start_syn = max(15, min(68, round(eval_info["meta_score"] * 0.58)))
         conn.execute(
             """
-            INSERT INTO duo_comp_mastery (career_id, duo_id, legend_a, legend_b, comp_synergy, games_played, trained_sessions)
+            INSERT OR IGNORE INTO duo_comp_mastery (career_id, duo_id, legend_a, legend_b, comp_synergy, games_played, trained_sessions)
             VALUES (?, ?, ?, ?, ?, 0, 0)
             """,
             (career_id, duo_id, la, lb, start_syn),

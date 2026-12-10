@@ -380,20 +380,20 @@ def run_split_regen_cycle(
         cur = conn.execute(
             """
             INSERT INTO players (
-                career_id, organization_id, brawlhalla_id, name, is_user, is_retired_legend,
+                career_id, organization_id, brawlhalla_id, name, is_user, is_retired, is_retired_legend,
                 region, main_legend, secondary_legend, weapon1, weapon2,
-                archetype, overall, potential, elo_1v1, peak_elo_1v1, elo_2v2, peak_elo_2v2,
+                archetype, overall, peak_overall, potential, elo_1v1, peak_elo_1v1, elo_2v2, peak_elo_2v2,
                 elo_2v2_individual, peak_elo_2v2_individual, elo_3v3, peak_elo_3v3,
                 api_tier, stats_enriched,
                 neutral, punish, edgeguard, mental, teamplay, form,
                 account_level, main_legend_level, secondary_legend_level, main_legend_xp, top_legends_json,
                 age, is_newgen, spawned_year, career_phase, phase_weeks_left, lan_factor
-            ) VALUES (?, NULL, NULL, ?, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Diamond', 1,
+            ) VALUES (?, NULL, NULL, ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Diamond', 1,
                       ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'normal', 0, ?)
             """,
             (
                 career_id, handle, reg, leg.name, sec_leg.name, leg.weapon1, leg.weapon2,
-                arch, ovr, pot, elo1, elo1 + 20, elo2, elo2 + 20,
+                arch, ovr, ovr, pot, elo1, elo1 + 20, elo2, elo2 + 20,
                 elo2, elo2 + 15, elo3, elo3 + 10,
                 max(55, min(95, ovr + rng.randint(-2, 3))),
                 max(55, min(95, ovr + rng.randint(-2, 3))),
@@ -451,10 +451,11 @@ def run_split_regen_cycle(
         # Look for an aging veteran in that same region first
         vet_cands = conn.execute(
             """
-            SELECT id, name, region, age, overall, organization_id, main_legend, earnings,
+            SELECT id, name, region, age, overall, COALESCE(peak_overall, overall) AS peak_ovr,
+                   organization_id, main_legend, earnings,
                    titles_1v1, titles_2v2, bcx_titles_1v1, bcx_titles_2v2
             FROM players
-            WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0
+            WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND COALESCE(is_retired, 0) = 0
               AND COALESCE(brawlhalla_id, 0) != 999000777
               AND region = ? AND age >= 26 AND overall >= 76
             ORDER BY age DESC, RANDOM()
@@ -470,25 +471,50 @@ def run_split_regen_cycle(
             retire_prob = 0.65 if int(v["age"]) >= 29 else (0.42 if int(v["age"]) >= 27 else 0.24)
             if rng.random() > retire_prob:
                 continue
-            conn.execute(
-                """
-                UPDATE players
-                SET is_retired_legend = 1,
-                    organization_id = COALESCE(?, organization_id),
-                    overall = MIN(overall, 72),
-                    career_phase = 'normal',
-                    phase_weeks_left = 0
-                WHERE id = ?
-                """,
-                (orig_org_id, v["id"]),
-            )
+            # STRICT Legends Rule: ONLY players who reached 95+ OVR in their career enter Legends / The Originals!
+            career_peak_ovr = max(int(v["overall"] or 0), int(v["peak_ovr"] or 0))
+            qualifies_as_legend = career_peak_ovr >= 95
+            if qualifies_as_legend:
+                conn.execute(
+                    """
+                    UPDATE players
+                    SET is_retired = 1,
+                        is_retired_legend = 1,
+                        organization_id = COALESCE(?, organization_id),
+                        peak_overall = MAX(COALESCE(peak_overall, 0), ?),
+                        overall = MIN(overall, 72),
+                        career_phase = 'normal',
+                        phase_weeks_left = 0
+                    WHERE id = ?
+                    """,
+                    (orig_org_id, career_peak_ovr, v["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE players
+                    SET is_retired = 1,
+                        is_retired_legend = 0,
+                        organization_id = NULL,
+                        peak_overall = MAX(COALESCE(peak_overall, 0), ?),
+                        overall = MIN(overall, 72),
+                        career_phase = 'normal',
+                        phase_weeks_left = 0
+                    WHERE id = ?
+                    """,
+                    (career_peak_ovr, v["id"]),
+                )
             conn.execute(
                 "UPDATE duos SET is_active = 0 WHERE career_id = ? AND (player1_id = ? OR player2_id = ?)",
                 (career_id, v["id"], v["id"]),
             )
-            retired_list.append(dict(v))
+            conn.execute(
+                "UPDATE trios SET is_active = 0 WHERE career_id = ? AND (player1_id = ? OR player2_id = ? OR player3_id = ?)",
+                (career_id, v["id"], v["id"], v["id"]),
+            )
+            retired_list.append({**dict(v), "qualified_for_legends": qualifies_as_legend, "peak_overall": career_peak_ovr})
             protected.add(int(v["id"]))
-            if int(v["overall"]) >= 82 or (int(v["bcx_titles_1v1"] or 0) + int(v["bcx_titles_2v2"] or 0)) > 0:
+            if qualifies_as_legend:
                 record_hall_of_fame_milestone(
                     conn,
                     career_id,
@@ -496,7 +522,7 @@ def run_split_regen_cycle(
                     event_date=iso_date,
                     category="retirement",
                     title=f"Aposentadoria Lendária: {v['name']} ({v['region']})",
-                    subtitle=f"Encerra a carreira competitiva aos {v['age']} anos (Peak OVR {v['overall']} • {v['main_legend']} • USD {round(float(v['earnings'] or 0)):,} em prêmios) e entra para The Originals!",
+                    subtitle=f"Encerra a carreira competitiva aos {v['age']} anos (Peak OVR {career_peak_ovr} • {v['main_legend']} • USD {round(float(v['earnings'] or 0)):,} em prêmios) e entra para a aba Legends!",
                     player_id=v["id"],
                     player_name=v["name"],
                     region=v["region"],
@@ -642,7 +668,7 @@ def run_post_bcx_roster_shuffle(
         SELECT p.id, p.name, p.region, p.overall, o.name AS old_org
         FROM players p
         JOIN organizations o ON o.id = p.organization_id
-        WHERE p.career_id = ? AND p.is_user = 0 AND p.is_retired_legend = 0
+        WHERE p.career_id = ? AND p.is_user = 0 AND p.is_retired_legend = 0 AND COALESCE(p.is_retired, 0) = 0
           AND o.is_user_owned = 0 AND o.is_originals = 0 AND o.tier >= 2
           AND p.overall >= 84
         ORDER BY CASE WHEN p.region = ? THEN 0 ELSE 1 END, RANDOM()

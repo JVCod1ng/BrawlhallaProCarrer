@@ -1400,6 +1400,8 @@ def apply_user_hacktools(conn: sqlite3.Connection, career_id: int, updates: dict
             )
 
     if p_fields:
+        if "overall" in p_fields:
+            p_fields["peak_overall"] = max(int(user["peak_overall"] or 0) if "peak_overall" in user.keys() else 0, int(p_fields["overall"]))
         set_sql = ", ".join(f"{k} = ?" for k in p_fields)
         conn.execute(f"UPDATE players SET {set_sql} WHERE id = ?", list(p_fields.values()) + [uid])
 

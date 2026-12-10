@@ -454,6 +454,8 @@ def sign_player_to_user_org(
         raise ValueError(
             f"{target['name']} pertence à The Originals e é intransferível — as lendas permanecem fiéis ao legado!"
         )
+    if "is_retired" in target.keys() and target["is_retired"]:
+        raise ValueError(f"{target['name']} já se aposentou do cenário competitivo.")
 
     if target["organization_id"] == org["id"]:
         raise ValueError(f"{target['name']} já faz parte do elenco da {org['name']}!")
@@ -2344,7 +2346,7 @@ def run_living_org_economy(
         fas = conn.execute(
             """
             SELECT id, name, overall FROM players
-            WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND organization_id IS NULL
+            WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND COALESCE(is_retired, 0) = 0 AND organization_id IS NULL
               AND overall >= 83
             ORDER BY overall DESC, RANDOM()
             LIMIT 2

@@ -722,6 +722,7 @@ def _simulate_npc_evolution(
         FROM players p
         LEFT JOIN organizations o ON o.id = p.organization_id
         WHERE p.career_id = ? AND p.is_user = 0 AND COALESCE(p.brawlhalla_id, 0) != 999000777
+          AND (COALESCE(p.is_retired, 0) = 0 OR p.is_retired_legend = 1)
           AND (
               p.is_retired_legend = 1
               OR p.overall >= 82
@@ -885,7 +886,7 @@ def _simulate_org_market_and_new_clans(
             fa = conn.execute(
                 """
                 SELECT id, name, overall, region FROM players
-                WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0
+                WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND COALESCE(is_retired, 0) = 0
                   AND organization_id IS NULL AND region = ? AND overall >= ?
                 ORDER BY pr_score_1v1 DESC, overall DESC
                 LIMIT 6
@@ -899,7 +900,7 @@ def _simulate_org_market_and_new_clans(
             fa = conn.execute(
                 """
                 SELECT id, name, overall, region FROM players
-                WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0
+                WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND COALESCE(is_retired, 0) = 0
                   AND organization_id IS NULL AND overall >= ?
                 ORDER BY pr_score_1v1 DESC, overall DESC
                 LIMIT 10
@@ -936,7 +937,7 @@ def _simulate_org_market_and_new_clans(
                 SELECT p.id, p.name, p.overall, p.region, o.name AS old_org
                 FROM players p
                 JOIN organizations o ON o.id = p.organization_id
-                WHERE p.career_id = ? AND p.is_user = 0 AND p.is_retired_legend = 0
+                WHERE p.career_id = ? AND p.is_user = 0 AND p.is_retired_legend = 0 AND COALESCE(p.is_retired, 0) = 0
                   AND o.is_originals = 0 AND o.is_user_owned = 0 AND o.tier >= 2
                   AND p.overall >= 85
                 ORDER BY p.pr_score_1v1 DESC LIMIT 5
@@ -975,7 +976,7 @@ def _simulate_org_market_and_new_clans(
             founding_fas = conn.execute(
                 """
                 SELECT id, name, overall FROM players
-                WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0
+                WHERE career_id = ? AND is_user = 0 AND is_retired_legend = 0 AND COALESCE(is_retired, 0) = 0
                   AND organization_id IS NULL AND region = ? AND overall >= 75
                 ORDER BY pr_score_1v1 DESC, overall DESC
                 LIMIT 10

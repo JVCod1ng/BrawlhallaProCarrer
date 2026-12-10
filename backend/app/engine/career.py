@@ -593,10 +593,10 @@ def respond_inbox_message(conn: sqlite3.Connection, career_id: int, message_id: 
             raise ValueError("Você precisa ter sua própria ORG ativa para contratar este candidato.")
         pid = int(payload.get("player_id") or 0)
         target = conn.execute(
-            "SELECT id, name, overall, potential, organization_id, is_retired_legend FROM players WHERE id = ? AND career_id = ? AND is_user = 0",
+            "SELECT id, name, overall, potential, organization_id, is_retired_legend, COALESCE(is_retired, 0) AS is_retired FROM players WHERE id = ? AND career_id = ? AND is_user = 0",
             (pid, career_id),
         ).fetchone()
-        if not target or target["is_retired_legend"]:
+        if not target or target["is_retired_legend"] or target["is_retired"]:
             conn.execute("UPDATE inbox_messages SET status = 'expired' WHERE id = ?", (message_id,))
             raise ValueError("Este candidato não está mais disponível no mercado.")
         if target["organization_id"] == org["id"]:

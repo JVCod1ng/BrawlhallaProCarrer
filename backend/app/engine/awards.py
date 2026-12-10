@@ -12,6 +12,7 @@ Semi-Annual "Top 20 HLTV" Awards Engine (v0.17.0):
 from __future__ import annotations
 
 from datetime import datetime
+import math
 import sqlite3
 from typing import Optional
 
@@ -89,18 +90,45 @@ def _compute_semester_candidates(
     camp_stats: dict[int, dict] = {}
     duo_camp_pts: dict[int, dict] = {}
 
+    def _get_cs(pid: int) -> dict:
+        return camp_stats.setdefault(
+            int(pid),
+            {
+                "pts": 0.0,
+                "titles": 0,
+                "bcx_titles": 0,
+                "lan_titles": 0,
+                "seasonal_titles": 0,
+                "minor_titles": 0,
+                "top8": 0,
+                "events": 0,
+                "sets_w": 0,
+                "sets_l": 0,
+                "games_w": 0,
+                "games_l": 0,
+                "best_label": "",
+                "best_weight": -1.0,
+            },
+        )
+
     def _rec_camp(pid: Optional[int], tier: str, pl: int, t_name: str, mode: str) -> None:
         if not pid:
             return
-        st = camp_stats.setdefault(
-            int(pid),
-            {"pts": 0.0, "titles": 0, "top8": 0, "best_label": "", "best_weight": -1.0},
-        )
+        st = _get_cs(int(pid))
         w = TIER_HLTV_WEIGHT.get(tier, 0.65)
         pts = _placement_points(pl) * w * (1.0 if mode == "1v1" else (0.88 if mode == "2v2" else 0.72))
         st["pts"] += pts
+        st["events"] += 1
         if pl == 1:
             st["titles"] += 1
+            if tier == "bcx":
+                st["bcx_titles"] += 1
+            elif tier == "lan":
+                st["lan_titles"] += 1
+            elif tier == "seasonal":
+                st["seasonal_titles"] += 1
+            else:
+                st["minor_titles"] += 1
         if pl <= 8:
             st["top8"] += 1
         if pts > st["best_weight"]:
@@ -117,11 +145,18 @@ def _compute_semester_candidates(
         if r["duo_id"]:
             _rec_camp(r["d_p1"], tier, pl, t_name, "2v2")
             _rec_camp(r["d_p2"], tier, pl, t_name, "2v2")
-            dst = duo_camp_pts.setdefault(int(r["duo_id"]), {"pts": 0.0, "titles": 0, "top8": 0, "best_label": "", "best_w": -1.0})
+            dst = duo_camp_pts.setdefault(
+                int(r["duo_id"]),
+                {"pts": 0.0, "titles": 0, "bcx_titles": 0, "lan_titles": 0, "top8": 0, "best_label": "", "best_w": -1.0},
+            )
             dpts = _placement_points(pl) * TIER_HLTV_WEIGHT.get(tier, 0.65)
             dst["pts"] += dpts
             if pl == 1:
                 dst["titles"] += 1
+                if tier == "bcx":
+                    dst["bcx_titles"] += 1
+                elif tier == "lan":
+                    dst["lan_titles"] += 1
             if pl <= 8:
                 dst["top8"] += 1
             if dpts > dst["best_w"]:
@@ -131,6 +166,43 @@ def _compute_semester_candidates(
             _rec_camp(r["tr_p1"], tier, pl, t_name, "3v3")
             _rec_camp(r["tr_p2"], tier, pl, t_name, "3v3")
             _rec_camp(r["tr_p3"], tier, pl, t_name, "3v3")
+
+    # 1b. Aggregate REAL semester tournament set & game dominance (actual scores from `series`!)
+    s_rows = conn.execute(
+        """
+        SELECT s.score1, s.score2, s.winner_side,
+               s.p1_a_id, s.p1_b_id, s.p1_c_id,
+               s.p2_a_id, s.p2_b_id, s.p2_c_id
+        FROM series s
+        JOIN tournaments t ON t.id = s.tournament_id
+        WHERE t.career_id = ? AND t.status = 'completed' AND s.status = 'completed'
+          AND s.winner_side IN (1, 2)
+          AND COALESCE(t.event_date, '') >= ? AND COALESCE(t.event_date, '') <= ?
+        """,
+        (career_id, start_iso, end_iso),
+    ).fetchall()
+    for sr in s_rows:
+        sc1 = max(0, int(sr["score1"] or 0))
+        sc2 = max(0, int(sr["score2"] or 0))
+        w_side = int(sr["winner_side"])
+        for pid in (sr["p1_a_id"], sr["p1_b_id"], sr["p1_c_id"]):
+            if pid and int(pid) in camp_stats:
+                st = camp_stats[int(pid)]
+                if w_side == 1:
+                    st["sets_w"] += 1
+                else:
+                    st["sets_l"] += 1
+                st["games_w"] += sc1
+                st["games_l"] += sc2
+        for pid in (sr["p2_a_id"], sr["p2_b_id"], sr["p2_c_id"]):
+            if pid and int(pid) in camp_stats:
+                st = camp_stats[int(pid)]
+                if w_side == 2:
+                    st["sets_w"] += 1
+                else:
+                    st["sets_l"] += 1
+                st["games_w"] += sc2
+                st["games_l"] += sc1
 
     # 2. Fetch candidate pool: User + Top 220 global players by PR/OVR/Peak + all semester Top-8 players
     pool_ids = set(camp_stats.keys())
@@ -184,9 +256,26 @@ def _compute_semester_candidates(
 
     scored: list[dict] = []
     for pid, p in by_id.items():
-        if int(p["is_retired_legend"] or 0) == 1 and pid not in camp_stats and int(p["overall"] or 70) < 82:
+        if (int(p["is_retired_legend"] or 0) == 1 or int(p["is_retired"] or 0) == 1) and pid not in camp_stats and int(p["overall"] or 70) < 82:
             continue
-        cs = camp_stats.get(pid, {"pts": 0.0, "titles": 0, "top8": 0, "best_label": ""})
+        cs = camp_stats.get(
+            pid,
+            {
+                "pts": 0.0,
+                "titles": 0,
+                "bcx_titles": 0,
+                "lan_titles": 0,
+                "seasonal_titles": 0,
+                "minor_titles": 0,
+                "top8": 0,
+                "events": 0,
+                "sets_w": 0,
+                "sets_l": 0,
+                "games_w": 0,
+                "games_l": 0,
+                "best_label": "",
+            },
+        )
         peak1 = max(int(p["elo_1v1"] or 0), int(p["peak_elo_1v1"] or 0))
         peak2 = max(int(p["elo_2v2"] or 0), int(p["peak_elo_2v2"] or 0), duo_peaks.get(pid, 0))
         ovr = int(p["overall"] or 70)
@@ -195,13 +284,54 @@ def _compute_semester_candidates(
         pr_rec = float(p["pr_recent_1v1"] or 0.0) + float(p["pr_recent_2v2"] or 0.0) * 0.75
         w1, l1 = int(p["wins_1v1"] or 0), int(p["losses_1v1"] or 0)
         tot1 = w1 + l1
-        wr_bonus = ((w1 / tot1) - 0.50) * 140.0 if tot1 >= 15 else 0.0
 
-        # Composite HLTV Semester Score (Camps + Recent PR + Peak ELO + Skill/Consistency)
-        camp_component = (cs["pts"] * 1.45) + (pr_rec * 0.36) + (cs["titles"] * 85.0) + (cs["top8"] * 22.0)
-        elo_component = max(0, peak1 - 1500) * 0.24 + max(0, peak2 - 1500) * 0.10
-        pr_component = (pr1 * 0.14) + (pr2 * 0.06) + max(0, ovr - 65) * 9.5 + wr_bonus
-        raw_score = camp_component + elo_component + pr_component
+        # REAL Absolute Performance-Based HLTV Rating (NO artificial min..max rescaling, NO fixed #1=1.57!):
+        #   - Pillar 1: Semester tournament placements, major/official titles & Top-8 consistency
+        #   - Pillar 2: Real tournament game winrate (Bayesian-shrunk) + Ranked 1v1 efficiency
+        #   - Pillar 3: Peak competitive ELO (capped at 3050 to block inflation) & recent PR momentum
+        #   - Pillar 4: Pro skill baseline (OVR)
+        camp_pts_contrib = 0.068 * math.log1p(max(0.0, cs["pts"]) / 160.0)
+        title_contrib = min(
+            0.095,
+            cs["bcx_titles"] * 0.034
+            + cs["lan_titles"] * 0.024
+            + cs["seasonal_titles"] * 0.012
+            + cs["minor_titles"] * 0.005,
+        )
+        top8_contrib = min(0.030, cs["top8"] * 0.005)
+
+        cg_tot = cs["games_w"] + cs["games_l"]
+        camp_gwr = (cs["games_w"] + 5.2) / (cg_tot + 10.0) if cg_tot > 0 else 0.52
+        camp_wr_contrib = (camp_gwr - 0.52) * 0.20
+
+        rk_wr = (w1 + 13.75) / (tot1 + 25.0) if tot1 > 0 else 0.55
+        rk_wr_contrib = (rk_wr - 0.55) * 0.18
+
+        eff_p1 = min(3050, max(1500, peak1))
+        eff_p2 = min(3050, max(1500, peak2))
+        elo_contrib = (
+            max(0.0, (eff_p1 - 1800) / 1200.0) * 0.120
+            + max(0.0, (eff_p2 - 1800) / 1200.0) * 0.038
+        )
+        pr_contrib = (
+            0.024 * math.log1p(max(0.0, pr_rec) / 300.0)
+            + 0.045 * math.log1p(max(0.0, pr1 + pr2 * 0.35) / 650.0)
+        )
+        ovr_contrib = max(0.0, (ovr - 72)) * 0.0042
+
+        rating_exact = (
+            0.91
+            + camp_pts_contrib
+            + title_contrib
+            + top8_contrib
+            + camp_wr_contrib
+            + rk_wr_contrib
+            + elo_contrib
+            + pr_contrib
+            + ovr_contrib
+        )
+        rating_exact = max(0.75, min(1.80, rating_exact))
+        rating_score = round(rating_exact, 2)
 
         parts: list[str] = []
         if cs["titles"] > 0:
@@ -232,23 +362,27 @@ def _compute_semester_candidates(
                 "titles_won": int(cs["titles"]),
                 "top8_finishes": int(cs["top8"]),
                 "bcx_hist": int(p["bcx_titles_1v1"] or 0) + int(p["bcx_titles_2v2"] or 0),
-                "raw_score": raw_score,
+                "camp_pts": float(cs["pts"]),
+                "rating_exact": rating_exact,
+                "rating_score": rating_score,
                 "highlight_text": highlight,
             }
         )
 
-    scored.sort(key=lambda x: x["raw_score"], reverse=True)
+    # STRICTLY MONOTONIC ranking by displayed HLTV Rating (guarantees a lower Rating NEVER ranks above a higher Rating!)
+    scored.sort(
+        key=lambda x: (
+            x["rating_score"],
+            x["rating_exact"],
+            x["camp_pts"],
+            x["titles_won"],
+            x["peak_elo_1v1"],
+        ),
+        reverse=True,
+    )
     top20 = scored[:20]
-    if top20:
-        max_sc = max(1.0, top20[0]["raw_score"])
-        min_sc = top20[-1]["raw_score"]
-        span = max(80.0, max_sc - min_sc)
-        for idx, item in enumerate(top20, start=1):
-            norm = (item["raw_score"] - min_sc) / span  # 0..1
-            # Iconic HLTV Rating scale: ~1.12 (#20) up to ~1.46 (#1 MVP), with bonus for dominant #1!
-            rating = round(1.11 + norm * 0.34 + (0.04 if idx == 1 else 0.0) + min(0.08, item["titles_won"] * 0.02), 2)
-            item["rank_num"] = idx
-            item["rating_score"] = rating
+    for idx, item in enumerate(top20, start=1):
+        item["rank_num"] = idx
 
     # 3. Breakout Star (Revelação do Semestre): highest non-BCX-champ rising player (OVR <= 89 or User outside top 3)
     breakout_pool = [
@@ -259,11 +393,10 @@ def _compute_semester_candidates(
     if breakout_pool:
         b = dict(breakout_pool[0])
         b["rank_num"] = 1
-        b["rating_score"] = b.get("rating_score") or round(min(1.32, 1.08 + max(0.0, (b["peak_elo_1v1"] - 1900) / 3500.0)), 2)
         b["highlight_text"] = f"Revelação ({b['overall']} OVR) • {b['highlight_text']}"
         breakout = b
 
-    # 4. Best 2v2 Duo of the Semester
+    # 4. Best 2v2 Duo of the Semester (same authentic absolute HLTV-style Rating math!)
     duo_rows = conn.execute(
         """
         SELECT d.*,
@@ -283,15 +416,29 @@ def _compute_semester_candidates(
         (career_id,),
     ).fetchall()
     best_duo: Optional[dict] = None
-    best_duo_sc = -1.0
+    best_duo_key: tuple = (-1.0, -1.0, -1.0)
     for d in duo_rows:
         did = int(d["id"])
-        dc = duo_camp_pts.get(did, {"pts": 0.0, "titles": 0, "top8": 0, "best_label": ""})
+        dc = duo_camp_pts.get(did, {"pts": 0.0, "titles": 0, "bcx_titles": 0, "lan_titles": 0, "top8": 0, "best_label": ""})
         pk2 = max(int(d["elo_2v2"] or 0), int(d["peak_elo_2v2"] or 0))
         avg_ovr = round((int(d["p1_ovr"] or 75) + int(d["p2_ovr"] or 75)) / 2.0)
-        sc = dc["pts"] * 1.6 + dc["titles"] * 100.0 + float(d["pr_score"] or 0.0) * 0.22 + max(0, pk2 - 1500) * 0.25 + avg_ovr * 6.0
-        if sc > best_duo_sc:
-            best_duo_sc = sc
+        dw, dl = int(d["wins"] or 0), int(d["losses"] or 0)
+        dwr = (dw + 11.0) / (dw + dl + 20.0) if (dw + dl) > 0 else 0.55
+        d_rating_exact = (
+            0.88
+            + 0.112 * math.log1p(max(0.0, dc["pts"]) / 130.0)
+            + min(0.11, dc.get("bcx_titles", 0) * 0.042 + dc.get("lan_titles", 0) * 0.028 + max(0, dc["titles"] - dc.get("bcx_titles", 0) - dc.get("lan_titles", 0)) * 0.015)
+            + min(0.036, dc["top8"] * 0.006)
+            + (dwr - 0.55) * 0.15
+            + max(0.0, (min(3050, max(1500, pk2)) - 1900) / 1150.0) * 0.095
+            + 0.028 * math.log1p(max(0.0, float(d["pr_score"] or 0.0)) / 850.0)
+            + max(0.0, (avg_ovr - 75)) * 0.0024
+        )
+        d_rating_exact = max(0.80, min(1.78, d_rating_exact))
+        d_rating = round(d_rating_exact, 2)
+        cand_key = (d_rating, d_rating_exact, float(dc["pts"]))
+        if cand_key > best_duo_key:
+            best_duo_key = cand_key
             n1 = format_tagged_name(d["p1_name"], d["p1_org_name"], d["p1_org_tag"])
             n2 = format_tagged_name(d["p2_name"], d["p2_org_name"], d["p2_org_tag"])
             hl_parts = []
@@ -318,7 +465,7 @@ def _compute_semester_candidates(
                 "titles_won": int(dc["titles"]),
                 "top8_finishes": int(dc["top8"]),
                 "rank_num": 1,
-                "rating_score": round(min(1.55, 1.24 + min(0.25, dc["titles"] * 0.05 + max(0, pk2 - 2200) / 3500.0)), 2),
+                "rating_score": d_rating,
                 "highlight_text": " • ".join(hl_parts[:3]),
             }
 
