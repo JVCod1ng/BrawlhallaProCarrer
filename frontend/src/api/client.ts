@@ -19,10 +19,56 @@ import type {
 } from "../types";
 
 async function req<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
+  const fetchOpts: RequestInit = {
     headers: options?.body instanceof FormData ? undefined : { "Content-Type": "application/json" },
     ...options,
-  });
+  };
+  const startedAt = Date.now();
+  let res: Response;
+  try {
+    res = await fetch(url, fetchOpts);
+  } catch (firstErr: any) {
+    // Chromium/Edge WebView2 throws TypeError("Failed to fetch") if an idle HTTP/1.1 keep-alive
+    // socket was closed right as a request was dispatched. If it failed fast (<2s), safely retry once!
+    const elapsedMs = Date.now() - startedAt;
+    const isNetworkErr = firstErr instanceof TypeError;
+    if (isNetworkErr && elapsedMs < 2000) {
+      await new Promise((r) => setTimeout(r, 350));
+      try {
+        res = await fetch(url, fetchOpts);
+      } catch (retryErr: any) {
+        let serverAlive = false;
+        try {
+          const hc = await fetch("/api/health", { cache: "no-store" });
+          serverAlive = hc.ok;
+        } catch {
+          serverAlive = false;
+        }
+        if (!serverAlive) {
+          throw new Error(
+            "Conexão perdida com o servidor local do jogo. Verifique se o antivírus/Windows Defender não bloqueou o ProBrawlhallaCareer.exe e consulte data/app.log."
+          );
+        }
+        throw new Error(
+          `Falha de conexão local (${retryErr?.message || "Failed to fetch"}). Tente novamente ou consulte data/app.log.`
+        );
+      }
+    } else {
+      let serverAlive = false;
+      try {
+        const hc = await fetch("/api/health", { cache: "no-store" });
+        serverAlive = hc.ok;
+      } catch {
+        serverAlive = false;
+      }
+      if (!serverAlive) {
+        throw new Error(
+          "O servidor local do jogo encerrou ou perdeu conexão durante a operação. Verifique data/app.log."
+        );
+      }
+      throw firstErr;
+    }
+  }
   if (!res.ok) {
     let msg = `Erro HTTP ${res.status}`;
     try {

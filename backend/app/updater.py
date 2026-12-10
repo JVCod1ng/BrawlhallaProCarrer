@@ -235,7 +235,7 @@ def apply_github_zip_update(download_url: str) -> dict:
         "GET",
         download_url,
         headers={"User-Agent": f"ProBrawlhallaCareer/{APP_VERSION}"},
-        timeout=120.0,
+        timeout=httpx.Timeout(connect=25.0, read=180.0, write=30.0, pool=30.0),
         follow_redirects=True,
     ) as resp:
         resp.raise_for_status()
@@ -264,7 +264,10 @@ def apply_github_zip_update(download_url: str) -> dict:
 
     pid = os.getpid()
     bat_path = UPDATES_DIR / "apply_update.bat"
+    # Use UTF-8 codepage (chcp 65001) so accented folders (e.g. 'Área de Trabalho') NEVER break,
+    # wait 2s after PID exits so Edge WebView2 releases DLL locks, and use robocopy with retries!
     bat_content = f"""@echo off
+chcp 65001 >nul
 title Atualizando Pro Brawlhalla Career...
 echo Aguardando encerramento seguro do jogo (PID {pid})...
 :waitloop
@@ -273,9 +276,15 @@ if not errorlevel 1 (
     timeout /t 1 /nobreak >nul
     goto waitloop
 )
+timeout /t 2 /nobreak >nul
 echo Aplicando nova versao (sua pasta data\\ de saves e mantida intacta!)...
-if exist "{BASE_DIR}\\_internal" rmdir /S /Q "{BASE_DIR}\\_internal"
-xcopy /E /Y /I "{staged_root}\\*" "{BASE_DIR}\\" >nul
+if exist "{staged_root}\\_internal" (
+    robocopy "{staged_root}\\_internal" "{BASE_DIR}\\_internal" /MIR /R:10 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+)
+robocopy "{staged_root}" "{BASE_DIR}" /E /R:10 /W:1 /XD data _internal /NFL /NDL /NJH /NJS /NC /NS /NP >nul
+if errorlevel 8 (
+    xcopy /E /Y /I "{staged_root}\\*" "{BASE_DIR}\\" >nul
+)
 rmdir /S /Q "{extract_dir}" >nul 2>&1
 del /F /Q "{zip_file}" >nul 2>&1
 echo Atualizacao concluida! Reiniciando Pro Brawlhalla Career...
@@ -285,7 +294,8 @@ exit
     bat_path.write_text(bat_content, encoding="utf-8")
 
     def _launch_and_exit() -> None:
-        time.sleep(1.2)
+        # Give WebView2 plenty of time to receive and render the JSON response before terminating
+        time.sleep(2.5)
         subprocess.Popen(
             ["cmd", "/c", str(bat_path)],
             cwd=str(BASE_DIR),
@@ -297,5 +307,5 @@ exit
     return {
         "ok": True,
         "backup": backup_info,
-        "message": "Backup do save criado e atualização baixada! O jogo vai reiniciar automaticamente em 2 segundos na nova versão.",
+        "message": "Backup do save criado e atualização baixada! O jogo vai reiniciar automaticamente em 3 segundos na nova versão.",
     }

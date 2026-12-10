@@ -65,12 +65,16 @@ class ReplayWatcherManager:
                 self._running = False
                 return self.status()
 
-            observer = Observer()
-            observer.schedule(_ReplayHandler(self), str(self._watch_dir), recursive=False)
-            observer.daemon = True
-            observer.start()
-            self._observer = observer
-            self._running = True
+            try:
+                observer = Observer()
+                observer.schedule(_ReplayHandler(self), str(self._watch_dir), recursive=False)
+                observer.daemon = True
+                observer.start()
+                self._observer = observer
+                self._running = True
+            except Exception:
+                self._observer = None
+                self._running = False
             return self.status()
 
     def stop(self) -> None:

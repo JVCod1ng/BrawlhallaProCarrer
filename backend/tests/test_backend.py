@@ -4112,3 +4112,70 @@ def test_v173_elo_calibration_hltv_rating_and_legends_95_ovr(isolated_db):
 
 
 
+
+
+def test_v174_failed_to_fetch_port_keepalive_updater_and_watcher_hardening(isolated_db, tmp_path, monkeypatch):
+    """
+    v0.17.4 'Failed to fetch' hardening:
+      1. _pick_free_port() NEVER returns a port already owned by another server (Windows SO_REUSEADDR dual-bind bug)
+      2. Replay watcher never raises on an invalid/inaccessible folder (career creation must not die)
+      3. Updater .bat uses UTF-8 codepage, WebView2 lock grace delay and robocopy retries (never rmdir _internal blindly)
+      4. Unhandled backend exceptions return a JSON 500 (never a dropped socket) and get logged into data/app.log
+    """
+    import socket
+    import sqlite3
+    import launcher
+    import app.main as main_mod
+    from app.replay.watcher import ReplayWatcherManager
+
+    # 1) Occupy a port exactly like uvicorn does (SO_REUSEADDR + listen) and ensure it's skipped
+    busy = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    busy.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    busy.bind(("127.0.0.1", 0))
+    busy.listen(5)
+    busy_port = busy.getsockname()[1]
+    try:
+        picked = launcher._pick_free_port(busy_port, max_tries=10)
+        assert picked != busy_port
+        assert busy_port < picked < busy_port + 10
+    finally:
+        busy.close()
+
+    # 2) Watcher must swallow errors from invalid/blocked folders
+    mgr = ReplayWatcherManager()
+    st = mgr.start(tmp_path / "pasta_inexistente_ação" / "BrawlhallaReplays")
+    assert isinstance(st, dict)
+    mgr.stop()
+
+    # 3) Updater script content (static source inspection — no real update is applied in tests)
+    updater_src = (Path(__file__).resolve().parent.parent / "app" / "updater.py").read_text(encoding="utf-8")
+    assert "chcp 65001" in updater_src
+    assert "robocopy" in updater_src
+    assert "timeout /t 2 /nobreak" in updater_src
+    assert 'rmdir /S /Q "{BASE_DIR}\\\\_internal"' not in updater_src
+    assert "time.sleep(2.5)" in updater_src
+
+    # Launcher uses h11 + long keep-alive so WebView2 POSTs never hit a closed idle socket
+    launcher_src = (Path(__file__).resolve().parent.parent / "launcher.py").read_text(encoding="utf-8")
+    assert launcher_src.count("timeout_keep_alive=65") >= 2
+    assert launcher_src.count('http="h11"') >= 2
+
+    # 4) Unhandled exception -> JSON 500 + logged in data/app.log
+    monkeypatch.setattr(main_mod, "DATA_DIR", tmp_path)
+
+    @fastapi_app.post("/api/__test_crash_v174")
+    def _crash_v174():
+        raise RuntimeError("boom v174")
+
+    try:
+        client = TestClient(fastapi_app, raise_server_exceptions=False)
+        r = client.post("/api/__test_crash_v174")
+        assert r.status_code == 500
+        assert "boom v174" in r.json()["detail"]
+        log_txt = (tmp_path / "app.log").read_text(encoding="utf-8")
+        assert "[API 500] POST /api/__test_crash_v174" in log_txt
+        assert "RuntimeError: boom v174" in log_txt
+    finally:
+        fastapi_app.router.routes[:] = [
+            rt for rt in fastapi_app.router.routes if getattr(rt, "path", "") != "/api/__test_crash_v174"
+        ]

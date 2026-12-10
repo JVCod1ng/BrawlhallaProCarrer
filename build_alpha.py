@@ -165,6 +165,7 @@ def main() -> None:
         "uvicorn.protocols.http.auto",
         "uvicorn.protocols.http.h11_impl",
         "uvicorn.protocols.http.httptools_impl",
+        "h11",
         "uvicorn.protocols.websockets",
         "uvicorn.protocols.websockets.auto",
         "uvicorn.lifespan",

@@ -133,10 +133,20 @@ def _find_window_hwnd_by_title(title: str) -> int:
         return 0
 
 
-def _pick_free_port(preferred: int = 8000, max_tries: int = 30) -> int:
+def _pick_free_port(preferred: int = 8000, max_tries: int = 40) -> int:
     for p in range(preferred, preferred + max_tries):
+        # 1) Probe if ANY server is already accepting connections on 127.0.0.1:p
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.settimeout(0.15)
+            if probe.connect_ex(("127.0.0.1", p)) == 0:
+                continue
+        # 2) Verify exclusive bind (NEVER use SO_REUSEADDR on Windows — it allows dual-bind collisions!)
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if sys.platform == "win32" and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+                try:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                except OSError:
+                    pass
             try:
                 s.bind(("127.0.0.1", p))
                 return p
@@ -328,12 +338,14 @@ class DesktopBridge:
 
 
 def _wait_for_health(health_url: str, server_error: list, timeout_s: float = 35.0) -> tuple[bool, Optional[str]]:
+    # Bypass any system HTTP proxy / VPN when checking localhost 127.0.0.1!
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         if server_error[0] is not None:
             return False, str(server_error[0])
         try:
-            with urllib.request.urlopen(health_url, timeout=1.2) as resp:
+            with opener.open(health_url, timeout=1.5) as resp:
                 if resp.status == 200:
                     return True, None
         except Exception:
@@ -364,6 +376,8 @@ def _run_browser_fallback(url: str, health_url: str, port: int, headless: bool) 
         fastapi_app,
         host="127.0.0.1",
         port=port,
+        http="h11",
+        timeout_keep_alive=65,
         log_level="warning",
         access_log=False,
         log_config=None if sys.stdout is None else uvicorn.config.LOGGING_CONFIG,
@@ -383,6 +397,8 @@ def _run_desktop_window(url: str, health_url: str, port: int) -> None:
         fastapi_app,
         host="127.0.0.1",
         port=port,
+        http="h11",
+        timeout_keep_alive=65,
         log_level="warning",
         access_log=False,
         log_config=None,

@@ -1,16 +1,18 @@
 """Pro Brawlhalla Career — FastAPI Application Entrypoint."""
 
 from contextlib import asynccontextmanager
+from datetime import datetime
+import traceback
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from pydantic import BaseModel
 
 from app.api import automation, careers, org, replays, tournaments, world
-from app.config import DEFAULT_REPLAYS_DIR, FRONTEND_DIST_DIR
+from app.config import DATA_DIR, DEFAULT_REPLAYS_DIR, FRONTEND_DIST_DIR
 from app.db.database import get_conn, init_db
 from app.discord_rpc import build_career_presence_payload, discord_presence
 from app.engine.relationships import (
@@ -46,6 +48,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    tb = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        with open(DATA_DIR / "app.log", "a", encoding="utf-8") as fp:
+            fp.write(f"[{ts}] [API 500] {request.method} {request.url.path}\n{tb}\n")
+    except Exception:
+        pass
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Erro interno no servidor ({type(exc).__name__}: {exc}). Veja data/app.log."},
+    )
 
 app.include_router(careers.router)
 app.include_router(tournaments.router)
