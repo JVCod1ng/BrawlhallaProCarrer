@@ -1,6 +1,6 @@
 <div align="center">
 
-# 🏆 BPC — Esports Manager
+# 🏆 BPC - Esports Manager
 ### *Brawlhalla Pro Career*
 <div align="center">
 
