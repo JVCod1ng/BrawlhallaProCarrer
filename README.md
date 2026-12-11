@@ -3,8 +3,8 @@
 # 🏆 BPC — Esports Manager
 ### *Pro Brawlhalla Career*
 
-Simulador desktop completo de carreira competitiva **"Be a Pro"** e gestão de Esports focado no cenário de **Brawlhalla** (1v1, 2v2 e 3v3 Crew Battle).  
-Jogue suas partidas ao vivo com leitor nativo de `.replay` ou simule temporadas inteiras com estatísticas realistas até o **Valhallan**, o **Top 20 HLTV** e o título do **BCX**.
+Simulador desktop completo de carreira competitiva **"Be a Pro"** e gestão de Esports focado no cenário de **Brawlhalla**.  
+Jogue suas partidas ao vivo com leitor nativo de `.replay` ou simule temporadas inteiras com estatísticas realistas até o **Valhallan**, os **Campeonatos Oficiais** e o título da **BCX**.
 
 [![Latest Release](https://img.shields.io/github/v/release/JVCod1ng/BrawlhallaProCarrer?include_prereleases&style=for-the-badge&color=8b5cf6&label=Vers%C3%A3o)](https://github.com/JVCod1ng/BrawlhallaProCarrer/releases/latest)
 [![Platform](https://img.shields.io/badge/Windows-App%20Desktop-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/JVCod1ng/BrawlhallaProCarrer/releases/latest)
