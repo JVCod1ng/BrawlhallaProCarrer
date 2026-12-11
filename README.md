@@ -20,19 +20,19 @@ Jogue suas partidas ao vivo com leitor nativo de `.replay` ou simule temporadas 
 ## ✨ Principais Recursos
 
 ### 🌍 Mundo Vivo & Base Real (~45.000 Jogadores)
-* **9 Servidores Oficiais:** BRZ, US-E, US-W, EU, SEA, AUS, JPN, SAF e MENA, com Overalls calibrados pelo PR 2026, ~2.250 duplas 2v2, Mains recentes e Maestria de Lendas (Nome Dourado no Nv. 100).
-* **Longevidade & Eras:** Aposentadorias de veteranos, Hall da Fama (*Legends* 95+ OVR), surgimento de *newgens* por região, Roster Shuffle pós-BCX, fases de carreira (*Prime/Slump*) e Fator LAN.
+* **9 Servidores Oficiais:** BRZ, US-E, US-W, EU, SEA, AUS, JPN, SAF e MENA, com Overalls calibrados pelo PR 2026, ~2.250 duplas 2v2, Mains recentes e Maestria de Lendas.
+* **Longevidade & Eras:** Aposentadorias de veteranos, Hall da Fama, surgimento de *newgens* por região, Roster Shuffle pós-BCX, fases de carreira e Fator LAN.
 * **Meta Sazonal Dinâmico:** Armas e lendas mudam de tier a cada reset e os NPCs adaptam seus mains conforme o meta.
 
 ### ⚔️ Circuito Competitivo & Ranked
 * **Calendário Oficial Completo:** Community Cups, ORG Cups, Modos Especiais, Seasonals, Midseason LAN, **Brawl World Cup** (32 trios em modo Crew Battle / Sobrevivência) e **BCX World Championship** no formato real de 3 dias (Sexta Doubles, Sábado Singles, Domingo Finais).
-* **Ranked 1v1 & 2v2:** Reset semestral automático com MD10, limite diário com botão **Spammar 10 / Spammar Ranked**, múltiplos parceiros 2v2 com ELO de dupla + ELO Individual 2v2, sistema de Revanche e Box Score detalhado (DMG, KOs, Quedas).
+* **Ranked 1v1, 2v2 & 3v3:** Reset semestral automático com MD10, limite diário, múltiplos parceiros 2v2 com ELO de dupla + ELO Individual 2v2, sistema de Revanche e Box Score detalhado (DMG, KOs, Quedas).
 * **Top 20 Semestral (estilo HLTV):** Ranking ao vivo durante o split e premiação oficial com Top 20 jogadores, Revelação e Melhor Duo 2v2.
 
 ### 🎙️ Carreira, ORG & Criação de Conteúdo
 * **Carreira Paralela de Conteúdo:** Cresça como Streamer/YouTuber com vídeos (AdSense), lives (views, subs e donates), servidor no Discord, upgrades de setup e patrocínios reais do cenário.
 * **Rivalidades & Coletivas Pós-Camp:** Entrevistas de palco após Top 4, títulos ou vitórias sobre rivais, com escolhas de *Trash Talk* que impactam fanbase, reputação e histórico H2H.
-* **Gestão de ORG Própria & Economia Viva:** Gerencie sede, staff, scouting, ROI, contratos e bootcamps internacionais — enquanto ORGs NPC também sobem de tier, montam supertimes ou encerram atividades.
+* **Gestão de ORG Própria & Economia Viva:** Gerencie sede, staff, scouting, ROI, contratos e bootcamps internacionais. Enquanto ORGs NPC também sobem de tier, montam supertimes ou encerram atividades.
 * **Personalização Completa:** Seletor visual de Main/Counterpick, Sala de Troféus, Títulos Oficiais equipáveis, painel de Amigos estilo FACEIT e loja com **155+ skins** (incluindo todas as **12 Metadevs oficiais**).
 
 ### 🔌 Imersão & Integrações
@@ -48,7 +48,7 @@ Jogue suas partidas ao vivo com leitor nativo de `.replay` ou simule temporadas 
 2. **Extraia o `.zip`** para uma pasta normal no seu PC (não execute diretamente de dentro do WinRAR/ZIP).
 3. Dê duplo clique em **`ProBrawlhallaCareer.exe`** — o jogo abre em janela própria dedicada.
    > **Nota sobre o Windows SmartScreen:** Por ser um projeto independente ainda sem certificado pago de assinatura, o Windows pode exibir a tela azul *"O Windows protegeu o computador"*. Basta clicar em **Mais informações** → **Executar assim mesmo**.
-4. **Atualizações sem perder seus saves:** Na tela inicial do jogo, clique em **Verificar Atualizações → Atualizar Agora**. O auto-updater faz backup automático em `data/backups/` e preserva o seu `data/valhalla_career.db`.
+4. **Atualizações sem perder seus saves:** Na tela inicial do jogo, clique em **Verificar Atualizações → Atualizar Agora**. O auto-updater faz backup automático em `data/backups/` e preserva o seu `data/valhalla_career.db` (seu save).
 
 ---
 
