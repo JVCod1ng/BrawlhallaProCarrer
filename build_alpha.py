@@ -31,20 +31,25 @@ README_TEXT = """===============================================================
 ====================================================================
 
 COMO JOGAR:
-  1. EXTRAIA TODO ESTE ARQUIVO .ZIP para uma pasta normal no seu PC
+  1. ANTES DE EXTRAIR: clique com o botao direito no arquivo .zip
+     baixado -> Propriedades -> marque "Desbloquear" -> OK.
+     (Sem isso o Windows bloqueia a janela dedicada do jogo e ele
+     abre no navegador.)
+
+  2. EXTRAIA TODO ESTE ARQUIVO .ZIP para uma pasta normal no seu PC
      (ex: Area de Trabalho ou Documentos).
      NAO execute o .exe de dentro do WinRAR / ZIP!
 
-  2. Abra a pasta extraida e de 2 cliques em:
+  3. Abra a pasta extraida e de 2 cliques em:
        ProBrawlhallaCareer.exe
 
-  3. Se o Windows SmartScreen mostrar o aviso azul
+  4. Se o Windows SmartScreen mostrar o aviso azul
      ("O Windows protegeu o computador"):
      Clique em "Mais informacoes" -> "Executar assim mesmo".
      (Isso acontece apenas porque esta Alpha ainda nao tem certificado
      comercial pago da Microsoft.)
 
-  4. O jogo abre direto em sua propria janela dedicada!
+  5. O jogo abre direto em sua propria janela dedicada!
      - Pressione F11 (ou Alt+Enter) para alternar Tela Cheia.
      - Para sair com seguranca, basta fechar a janela (X).
      - Caso precise abrir no navegador tradicional, execute:

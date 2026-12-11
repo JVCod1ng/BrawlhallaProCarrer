@@ -386,7 +386,6 @@ def _run_browser_fallback(url: str, health_url: str, port: int, headless: bool) 
 
 def _run_desktop_window(url: str, health_url: str, port: int) -> None:
     import uvicorn
-    import webview
     from app.main import app as fastapi_app
 
     _set_windows_app_id()
@@ -416,6 +415,58 @@ def _run_desktop_window(url: str, health_url: str, port: int) -> None:
 
     server_thread = threading.Thread(target=_serve_backend, name="uvicorn-backend", daemon=True)
     server_thread.start()
+
+    try:
+        _open_native_window(url, health_url, port, server_error, icon_path)
+    except Exception as exc:
+        tb = traceback.format_exc()
+        _log(
+            f"[AVISO] Falha ao abrir janela nativa PyWebView ({exc}) — abrindo no navegador "
+            f"usando o MESMO servidor local ja iniciado.\n{tb}"
+        )
+        if _is_windows_download_block(tb):
+            threading.Thread(target=_show_unblock_help, daemon=True).start()
+        ok, err_msg = _wait_for_health(health_url, server_error, timeout_s=35.0)
+        if ok:
+            webbrowser.open(url)
+        else:
+            _show_native_error("Erro ao iniciar Pro Brawlhalla Career", f"{err_msg}\n\nLog: {LOG_PATH}")
+            return
+        # Keep the already-running backend alive while the game is used in the browser
+        while server_thread.is_alive():
+            server_thread.join(1.0)
+        return
+
+    # Window closed -> shut down Uvicorn & SQLite/Watchdog gracefully!
+    _log("Janela encerrada pelo usuario — finalizando servidor local com seguranca...")
+    server.should_exit = True
+    server_thread.join(timeout=2.5)
+    _log("Pro Brawlhalla Career encerrado com seguranca.")
+
+
+def _is_windows_download_block(tb_text: str) -> bool:
+    low = (tb_text or "").lower()
+    return "python.runtime" in low or "clr_loader" in low or "import clr" in low
+
+
+def _show_unblock_help() -> None:
+    _show_native_error(
+        "Pro Brawlhalla Career — janela dedicada bloqueada pelo Windows",
+        "O Windows bloqueou alguns arquivos do jogo porque eles vieram da internet.\n"
+        "Por isso a janela dedicada nao abriu e o jogo foi aberto no navegador.\n\n"
+        "Para corrigir (so precisa fazer uma vez):\n"
+        "1. Feche o jogo.\n"
+        "2. Clique com o botao direito no arquivo .zip baixado -> Propriedades.\n"
+        "3. Marque 'Desbloquear' e clique em OK.\n"
+        "4. Extraia o .zip novamente.\n\n"
+        "Seus saves ficam na pasta data\\ — basta copia-la para a nova pasta.",
+    )
+
+
+def _open_native_window(
+    url: str, health_url: str, port: int, server_error: list, icon_path: Optional[Path]
+) -> None:
+    import webview
 
     window_ref: list = [None]
     bridge = DesktopBridge(window_ref)
@@ -498,12 +549,6 @@ def _run_desktop_window(url: str, health_url: str, port: int) -> None:
         icon=str(icon_path) if icon_path else None,
         debug=os.environ.get("BRAWL_DEBUG") == "1",
     )
-
-    # Window closed -> shut down Uvicorn & SQLite/Watchdog gracefully!
-    _log("Janela encerrada pelo usuario — finalizando servidor local com seguranca...")
-    server.should_exit = True
-    server_thread.join(timeout=2.5)
-    _log("Pro Brawlhalla Career encerrado com seguranca.")
 
 
 def main() -> None:
